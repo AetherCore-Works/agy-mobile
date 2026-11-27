@@ -7,6 +7,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1099,5 +1100,22 @@ func TestEvolutionFeedbackReportAndOneClickApproval(t *testing.T) {
 	mux.ServeHTTP(evolveRec, httptest.NewRequest(http.MethodPost, "/api/slash-commands", strings.NewReader(`{"command":"/evolve","prompt_template":"nope"}`)))
 	if evolveRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for reserved /evolve command, got %d", evolveRec.Code)
+	}
+}
+
+func TestIsGatewayHealthyLocal(t *testing.T) {
+	mux, _, _ := newTestServer(t)
+	muxTS := httptest.NewServer(mux)
+	defer muxTS.Close()
+
+	parsedURL, err := url.Parse(muxTS.URL)
+	if err != nil {
+		t.Fatalf("url.Parse: %v", err)
+	}
+	if !isGatewayHealthyLocal(parsedURL.Port()) {
+		t.Fatalf("expected isGatewayHealthyLocal(%s) = true", parsedURL.Port())
+	}
+	if isGatewayHealthyLocal("1") {
+		t.Fatalf("expected isGatewayHealthyLocal(1) = false")
 	}
 }
