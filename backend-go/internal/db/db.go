@@ -885,6 +885,7 @@ func (g *GatewayDB) GetSettings() (map[string]any, error) {
 		"default_effort":          "",
 		"theme_mode":              "dark",
 		"theme_palette":           "sky",
+		"launch_mode":             "panel",
 	}
 
 	g.mu.Lock()

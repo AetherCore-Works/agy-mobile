@@ -7,6 +7,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,7 +67,7 @@ func TestHealthFeaturesStatusModelsAndSettings(t *testing.T) {
 
 	// Update settings + validation
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"default_permission_mode":"autonomous","default_model":"auto","theme_mode":"light","theme_palette":"emerald"}`)))
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"default_permission_mode":"autonomous","default_model":"auto","theme_mode":"light","theme_palette":"emerald","launch_mode":"silent"}`)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT /api/settings expected 200, got %d", rec.Code)
 	}
@@ -74,6 +75,16 @@ func TestHealthFeaturesStatusModelsAndSettings(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &updatedSettings)
 	if updatedSettings["theme_mode"] != "light" || updatedSettings["theme_palette"] != "emerald" {
 		t.Fatalf("expected persisted theme settings, got %+v", updatedSettings)
+	}
+	if updatedSettings["launch_mode"] != "silent" || updatedSettings["launch_mode_configured"] != true {
+		t.Fatalf("expected persisted launch_mode=silent & configured=true, got %+v", updatedSettings)
+	}
+	getRec := httptest.NewRecorder()
+	mux.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/api/settings", nil))
+	var fetchedSettings map[string]any
+	_ = json.Unmarshal(getRec.Body.Bytes(), &fetchedSettings)
+	if fetchedSettings["launch_mode"] != "silent" || fetchedSettings["launch_mode_configured"] != true {
+		t.Fatalf("GET /api/settings did not reflect silent mode: %+v", fetchedSettings)
 	}
 	badRec := httptest.NewRecorder()
 	mux.ServeHTTP(badRec, httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"default_permission_mode":"invalid"}`)))
@@ -84,6 +95,11 @@ func TestHealthFeaturesStatusModelsAndSettings(t *testing.T) {
 	mux.ServeHTTP(badThemeRec, httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"theme_palette":"neon"}`)))
 	if badThemeRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid theme palette, got %d", badThemeRec.Code)
+	}
+	badLaunchRec := httptest.NewRecorder()
+	mux.ServeHTTP(badLaunchRec, httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"launch_mode":"invalid"}`)))
+	if badLaunchRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid launch_mode, got %d", badLaunchRec.Code)
 	}
 }
 
@@ -1099,5 +1115,22 @@ func TestEvolutionFeedbackReportAndOneClickApproval(t *testing.T) {
 	mux.ServeHTTP(evolveRec, httptest.NewRequest(http.MethodPost, "/api/slash-commands", strings.NewReader(`{"command":"/evolve","prompt_template":"nope"}`)))
 	if evolveRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for reserved /evolve command, got %d", evolveRec.Code)
+	}
+}
+
+func TestIsGatewayHealthyLocal(t *testing.T) {
+	mux, _, _ := newTestServer(t)
+	muxTS := httptest.NewServer(mux)
+	defer muxTS.Close()
+
+	parsedURL, err := url.Parse(muxTS.URL)
+	if err != nil {
+		t.Fatalf("url.Parse: %v", err)
+	}
+	if !isGatewayHealthyLocal(parsedURL.Port()) {
+		t.Fatalf("expected isGatewayHealthyLocal(%s) = true", parsedURL.Port())
+	}
+	if isGatewayHealthyLocal("1") {
+		t.Fatalf("expected isGatewayHealthyLocal(1) = false")
 	}
 }

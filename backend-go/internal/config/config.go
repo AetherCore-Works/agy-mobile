@@ -59,6 +59,8 @@ type GatewaySettings struct {
 	TelegramAllowedChatIDs []string
 	TelegramMode           string
 	TelegramWebhookSecret  string
+	RetentionDays          int
+	BrainBackupMaxMB       int
 	Dirs                   AppDirs
 	Mods                   map[string]any
 }
@@ -110,7 +112,7 @@ func loadDotEnv(path string) {
 
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+		line := strings.TrimSpace(strings.TrimPrefix(scanner.Text(), "\ufeff"))
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
@@ -178,10 +180,43 @@ func GetAppDirs() AppDirs {
 	}
 }
 
-// Load reads .env (local or parent) and returns normalized GatewaySettings.
+// DefaultConfigDir returns the OS-standard directory for persistent gateway configuration (.env).
+func DefaultConfigDir() string {
+	if fileExists("/.dockerenv") {
+		return "/data"
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = "."
+	}
+	switch runtime.GOOS {
+	case "windows":
+		localApp := envOr("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+		return filepath.Join(localApp, "agy-gateway")
+	case "darwin":
+		return filepath.Join(home, "Library", "Application Support", "agy-gateway")
+	default:
+		xdgConfig := envOr("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+		return filepath.Join(xdgConfig, "agy-gateway")
+	}
+}
+
+// Load reads .env (local, parent, executable directory, config dir, or DataDir) and returns normalized GatewaySettings.
 func Load() GatewaySettings {
 	loadDotEnv(".env")
 	loadDotEnv("../.env")
+	if _, hasCustomDataDir := os.LookupEnv("DATA_DIR"); !hasCustomDataDir {
+		if exePath, err := os.Executable(); err == nil {
+			exeDir := filepath.Dir(exePath)
+			if !strings.Contains(strings.ToLower(exeDir), "go-build") {
+				loadDotEnv(filepath.Join(exeDir, ".env"))
+			}
+		}
+		loadDotEnv(filepath.Join(DefaultConfigDir(), ".env"))
+		loadDotEnv(filepath.Join(GetAppDirs().DataDir, ".env"))
+	} else {
+		loadDotEnv(filepath.Join(GetAppDirs().DataDir, ".env"))
+	}
 
 	inDocker := fileExists("/.dockerenv")
 	envMode := strings.ToLower(envOr("GATEWAY_MODE", ""))
@@ -212,21 +247,12 @@ func Load() GatewaySettings {
 	bridgeDir := envOr("IDE_BRIDGE_DIR", filepath.Join(dirs.DataDir, "agy-bridge"))
 	tlsCertFile := envOr("TLS_CERT_FILE", "")
 	tlsKeyFile := envOr("TLS_KEY_FILE", "")
-	bridgeTimeout := 180
-	if rawT := envOr("IDE_BRIDGE_TIMEOUT_SEC", ""); rawT != "" {
-		var parsedT int
-		for _, ch := range rawT {
-			if ch >= '0' && ch <= '9' {
-				parsedT = parsedT*10 + int(ch-'0')
-			} else {
-				parsedT = 0
-				break
-			}
-		}
-		if parsedT > 0 {
-			bridgeTimeout = parsedT
-		}
+	bridgeTimeout := intEnv("IDE_BRIDGE_TIMEOUT_SEC", 180)
+	if bridgeTimeout <= 0 {
+		bridgeTimeout = 180
 	}
+	retentionDays := intEnv("RETENTION_DAYS", 30)
+	brainBackupMaxMB := intEnv("BRAIN_BACKUP_MAX_MB", 512)
 	aiMemoryURL := strings.TrimRight(envOr("AI_MEMORY_SERVER_URL", ""), "/")
 	evolutionCron := envOr("EVOLUTION_CRON", "0 3 * * *")
 	evolutionModel := envOr("EVOLUTION_MODEL", "")
@@ -330,6 +356,8 @@ func Load() GatewaySettings {
 		TelegramAllowedChatIDs: telegramAllowed,
 		TelegramMode:           telegramMode,
 		TelegramWebhookSecret:  envOr("TELEGRAM_WEBHOOK_SECRET", ""),
+		RetentionDays:          retentionDays,
+		BrainBackupMaxMB:       brainBackupMaxMB,
 		Dirs:                   dirs,
 		Mods:                   mods,
 	}
