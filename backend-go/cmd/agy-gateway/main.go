@@ -1002,6 +1002,32 @@ func buildAppMuxWithAuth(
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": status})
 	})
 
+	mux.HandleFunc("POST /api/jobs/{job_id}/respond", func(w http.ResponseWriter, req *http.Request) {
+		var body jobs.RespondRequest
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "JSON inválido"})
+			return
+		}
+		if strings.TrimSpace(body.RequestID) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "request_id é obrigatório"})
+			return
+		}
+		err := mgr.RespondToJob(req.PathValue("job_id"), body)
+		if errors.Is(err, jobs.ErrJobNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"detail": "Job não encontrado"})
+			return
+		}
+		if errors.Is(err, jobs.ErrInteractionNotFound) {
+			writeJSON(w, http.StatusConflict, map[string]string{"detail": "Interação expirada ou já respondida"})
+			return
+		}
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
 	mux.HandleFunc("GET /api/jobs/active", func(w http.ResponseWriter, req *http.Request) {
 		active, err := store.GetActiveJobs()
 		if err != nil {

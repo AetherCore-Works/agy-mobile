@@ -299,6 +299,56 @@ export async function cancelJob(jobId: string): Promise<void> {
   await fetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' });
 }
 
+export interface QuestionOption {
+  const: string;
+  title: string;
+}
+
+export interface QuestionItem {
+  key: string;
+  other_key?: string;
+  title: string;
+  is_multi_select: boolean;
+  options: QuestionOption[];
+  allow_other: boolean;
+}
+
+export interface QuestionNeededState {
+  request_id: string;
+  message: string;
+  questions: QuestionItem[];
+}
+
+export interface ApprovalOption {
+  option_id: string;
+  name: string;
+  kind: string;
+}
+
+export interface ApprovalNeededState {
+  request_id?: string;
+  tool: string;
+  command: string;
+  options?: ApprovalOption[];
+}
+
+export async function respondToJob(
+  jobId: string,
+  payload: {
+    request_id: string;
+    action?: 'accept' | 'decline' | 'cancel';
+    content?: Record<string, string | string[]>;
+    option_id?: string;
+  },
+): Promise<void> {
+  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/respond`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao enviar resposta'));
+}
+
 export interface AutomationItem {
   id: string;
   name: string;

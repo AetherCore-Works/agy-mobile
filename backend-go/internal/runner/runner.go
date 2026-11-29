@@ -129,6 +129,12 @@ type Runner interface {
 	GetTelemetry(ctx context.Context) TelemetryData
 }
 
+// InteractiveRunner is optionally implemented by runners supporting bidirectional stdin/stdout RPC (agy acp).
+type InteractiveRunner interface {
+	StartInteractiveAGYProcess(ctx context.Context, args []string) (*exec.Cmd, io.WriteCloser, io.ReadCloser, io.ReadCloser, error)
+	AGYWorkingDir(ctx context.Context) string
+}
+
 // Create builds the configured Runner for standalone or gateway mode.
 func Create(cfg config.GatewaySettings) Runner {
 	if cfg.Mode == "gateway" {
@@ -239,7 +245,26 @@ func (r *LocalRunner) ActiveTarget() HostTarget {
 	}
 }
 
+func (r *LocalRunner) AGYWorkingDir(_ context.Context) string {
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return home
+	}
+	if cwd, err := os.Getwd(); err == nil && strings.TrimSpace(cwd) != "" {
+		return cwd
+	}
+	return "."
+}
+
 func (r *LocalRunner) StartAGYProcess(ctx context.Context, args []string) (*exec.Cmd, io.ReadCloser, io.ReadCloser, error) {
+	cmd, _, stdout, stderr, err := r.startAGYProcess(ctx, args, false)
+	return cmd, stdout, stderr, err
+}
+
+func (r *LocalRunner) StartInteractiveAGYProcess(ctx context.Context, args []string) (*exec.Cmd, io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
+	return r.startAGYProcess(ctx, args, true)
+}
+
+func (r *LocalRunner) startAGYProcess(ctx context.Context, args []string, withStdin bool) (*exec.Cmd, io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
 	bin := ResolveAGYBinary()
 	binArgs := append([]string{}, args...)
 	if len(binArgs) > 0 && binArgs[0] == "agy" {
@@ -261,18 +286,26 @@ func (r *LocalRunner) StartAGYProcess(ctx context.Context, args []string) (*exec
 	}
 	configureOSProcess(cmd)
 
+	var stdin io.WriteCloser
+	if withStdin {
+		var err error
+		stdin, err = cmd.StdinPipe()
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return cmd, stdout, stderr, nil
+	return cmd, stdin, stdout, stderr, nil
 }
 
 func (r *LocalRunner) OpenOllamaChat(ctx context.Context, payload []byte) (io.ReadCloser, func() error, error) {
@@ -925,7 +958,38 @@ func winPowerShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
+func (r *SSHRunner) AGYWorkingDir(ctx context.Context) string {
+	t := r.resolveTarget(ctx)
+	if t.osName == "windows" {
+		if strings.TrimSpace(t.user) != "" {
+			return fmt.Sprintf("C:/Users/%s", t.user)
+		}
+		return "."
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	args := append(r.sshBaseArgsFor(t, 2), "pwd")
+	if out, err := exec.CommandContext(cctx, args[0], args[1:]...).Output(); err == nil {
+		if p := strings.TrimSpace(string(out)); p != "" {
+			return p
+		}
+	}
+	if strings.TrimSpace(t.user) != "" {
+		return fmt.Sprintf("/home/%s", t.user)
+	}
+	return "."
+}
+
 func (r *SSHRunner) StartAGYProcess(ctx context.Context, agyArgs []string) (*exec.Cmd, io.ReadCloser, io.ReadCloser, error) {
+	cmd, _, stdout, stderr, err := r.startSSHAGYProcess(ctx, agyArgs, false)
+	return cmd, stdout, stderr, err
+}
+
+func (r *SSHRunner) StartInteractiveAGYProcess(ctx context.Context, agyArgs []string) (*exec.Cmd, io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
+	return r.startSSHAGYProcess(ctx, agyArgs, true)
+}
+
+func (r *SSHRunner) startSSHAGYProcess(ctx context.Context, agyArgs []string, withStdin bool) (*exec.Cmd, io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
 	t := r.resolveTarget(ctx)
 	var remoteCmd string
 	if t.osName == "windows" {
@@ -947,18 +1011,26 @@ func (r *SSHRunner) StartAGYProcess(ctx context.Context, agyArgs []string) (*exe
 	}
 	args := append(r.sshBaseArgsFor(t, 5), remoteCmd)
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	var stdin io.WriteCloser
+	if withStdin {
+		var err error
+		stdin, err = cmd.StdinPipe()
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return cmd, stdout, stderr, nil
+	return cmd, stdin, stdout, stderr, nil
 }
 
 func (r *SSHRunner) OpenOllamaChat(ctx context.Context, payload []byte) (io.ReadCloser, func() error, error) {
