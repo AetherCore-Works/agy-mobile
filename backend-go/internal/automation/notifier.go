@@ -1,6 +1,7 @@
 package automation
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,8 +26,10 @@ type AlertInput struct {
 	Priority string // ntfy priority: "default" | "high"
 	ConvID   string
 	JobID    string
-	SendNtfy *bool // nil = follow config / topic availability
-	SendPush *bool // nil = follow config
+	SendNtfy    *bool // nil = follow config / topic availability
+	SendPush    *bool // nil = follow config
+	SendAegys   *bool // nil = follow AEGYS_NOTIFY_URL + AEGYS_NOTIFY_TARGETS
+	OutboxFiles []string
 }
 
 // DispatchResult reports alert persistence and delivery outcomes per channel.
@@ -40,6 +43,9 @@ type DispatchResult struct {
 	DesktopSent     bool           `json:"desktop_sent"`
 	DesktopError    string         `json:"desktop_error,omitempty"`
 	BrowserLiveSent int            `json:"browser_live_sent"`
+	AegysSent       int            `json:"aegys_sent"`
+	AegysFailed     int            `json:"aegys_failed"`
+	AegysError      string         `json:"aegys_error,omitempty"`
 }
 
 // Notifier coordinates persisted Gateway alert history, live browser SSE, OS notifications, ntfy, and Web Push.
@@ -163,7 +169,92 @@ func (n *Notifier) Dispatch(ctx context.Context, in AlertInput) DispatchResult {
 			res.DesktopSent = true
 		}
 	}
+
+	if in.SendAegys == nil || *in.SendAegys {
+		sent, failed, aegysErr := n.broadcastAegys(ctx, in)
+		res.AegysSent = sent
+		res.AegysFailed = failed
+		res.AegysError = aegysErr
+	}
 	return res
+}
+
+func (n *Notifier) broadcastAegys(ctx context.Context, in AlertInput) (sent, failed int, firstErr string) {
+	notifyURL := strings.TrimRight(strings.TrimSpace(os.Getenv("AEGYS_NOTIFY_URL")), "/")
+	targetsRaw := strings.TrimSpace(os.Getenv("AEGYS_NOTIFY_TARGETS"))
+	if notifyURL == "" || targetsRaw == "" {
+		return 0, 0, ""
+	}
+	if !strings.HasSuffix(notifyURL, "/api/v1/notify") {
+		notifyURL += "/api/v1/notify"
+	}
+	token := strings.TrimSpace(os.Getenv("AEGYS_NOTIFY_TOKEN"))
+
+	text := strings.TrimSpace(in.Message)
+	if title := strings.TrimSpace(in.Title); title != "" {
+		if text != "" {
+			text = fmt.Sprintf("**%s**\n%s", title, text)
+		} else {
+			text = fmt.Sprintf("**%s**", title)
+		}
+	}
+
+	for _, entry := range strings.Split(targetsRaw, ",") {
+		entry = strings.TrimSpace(entry)
+		platform, recipient, ok := strings.Cut(entry, ":")
+		platform = strings.TrimSpace(platform)
+		recipient = strings.TrimSpace(recipient)
+		if !ok || platform == "" || recipient == "" {
+			continue
+		}
+
+		payload := map[string]any{
+			"platform":  platform,
+			"recipient": recipient,
+			"text":      text,
+		}
+		if len(in.OutboxFiles) > 0 {
+			payload["outbox_files"] = in.OutboxFiles
+		}
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			failed++
+			if firstErr == "" {
+				firstErr = err.Error()
+			}
+			continue
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, notifyURL, bytes.NewReader(raw))
+		if err != nil {
+			failed++
+			if firstErr == "" {
+				firstErr = err.Error()
+			}
+			continue
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := n.httpClient.Do(req)
+		if err != nil {
+			failed++
+			if firstErr == "" {
+				firstErr = err.Error()
+			}
+			continue
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 300 {
+			failed++
+			if firstErr == "" {
+				firstErr = fmt.Sprintf("aegys notify HTTP %d", resp.StatusCode)
+			}
+			continue
+		}
+		sent++
+	}
+	return sent, failed, firstErr
 }
 
 func (n *Notifier) postNtfy(ctx context.Context, baseURL, topic, title, message, convID, priority string) error {
