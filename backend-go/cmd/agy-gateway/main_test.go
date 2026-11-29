@@ -67,7 +67,7 @@ func TestHealthFeaturesStatusModelsAndSettings(t *testing.T) {
 
 	// Update settings + validation
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"default_permission_mode":"autonomous","default_model":"auto","theme_mode":"light","theme_palette":"emerald"}`)))
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"default_permission_mode":"autonomous","default_model":"auto","theme_mode":"light","theme_palette":"emerald","launch_mode":"silent"}`)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT /api/settings expected 200, got %d", rec.Code)
 	}
@@ -75,6 +75,16 @@ func TestHealthFeaturesStatusModelsAndSettings(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &updatedSettings)
 	if updatedSettings["theme_mode"] != "light" || updatedSettings["theme_palette"] != "emerald" {
 		t.Fatalf("expected persisted theme settings, got %+v", updatedSettings)
+	}
+	if updatedSettings["launch_mode"] != "silent" || updatedSettings["launch_mode_configured"] != true {
+		t.Fatalf("expected persisted launch_mode=silent & configured=true, got %+v", updatedSettings)
+	}
+	getRec := httptest.NewRecorder()
+	mux.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/api/settings", nil))
+	var fetchedSettings map[string]any
+	_ = json.Unmarshal(getRec.Body.Bytes(), &fetchedSettings)
+	if fetchedSettings["launch_mode"] != "silent" || fetchedSettings["launch_mode_configured"] != true {
+		t.Fatalf("GET /api/settings did not reflect silent mode: %+v", fetchedSettings)
 	}
 	badRec := httptest.NewRecorder()
 	mux.ServeHTTP(badRec, httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"default_permission_mode":"invalid"}`)))
@@ -85,6 +95,11 @@ func TestHealthFeaturesStatusModelsAndSettings(t *testing.T) {
 	mux.ServeHTTP(badThemeRec, httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"theme_palette":"neon"}`)))
 	if badThemeRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid theme palette, got %d", badThemeRec.Code)
+	}
+	badLaunchRec := httptest.NewRecorder()
+	mux.ServeHTTP(badLaunchRec, httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"launch_mode":"invalid"}`)))
+	if badLaunchRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid launch_mode, got %d", badLaunchRec.Code)
 	}
 }
 

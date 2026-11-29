@@ -34,6 +34,14 @@ func setChildProcAttrs(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
+func setDetachedDaemonProcAttrs(cmd *exec.Cmd) {
+	setChildProcAttrs(cmd)
+}
+
+func detachConsoleIfSoleOwner() bool {
+	return false
+}
+
 func terminateChild(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil {
 		return
@@ -234,16 +242,24 @@ X-GNOME-Autostart-enabled=true
 	return os.WriteFile(xdgPath, []byte(desktopEntry), 0o644)
 }
 
-func createAppShortcuts(exePath, workDir string) (string, error) {
+func syncAppShortcutsForMode(exePath, workDir, mode string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
+	silent := false
+	if norm, ok := normalizeLaunchMode(mode); ok && norm == launchModeSilent {
+		silent = true
+	}
+
 	if runtime.GOOS == "darwin" {
 		appsDir := filepath.Join(home, "Applications")
 		deskDir := filepath.Join(home, "Desktop")
 		_ = os.MkdirAll(appsDir, 0o755)
 		scriptBody := fmt.Sprintf("#!/bin/bash\ncd %q || true\nexec %q --console\n", workDir, exePath)
+		if silent {
+			scriptBody = fmt.Sprintf("#!/bin/bash\ncd %q || true\nnohup %q --launch-silent >/dev/null 2>&1 &\n", workDir, exePath)
+		}
 		cmdApp := filepath.Join(appsDir, "AGY Gateway.command")
 		if err := os.WriteFile(cmdApp, []byte(scriptBody), 0o755); err != nil {
 			return "", err
@@ -251,20 +267,26 @@ func createAppShortcuts(exePath, workDir string) (string, error) {
 		if info, err := os.Stat(deskDir); err == nil && info.IsDir() {
 			_ = os.WriteFile(filepath.Join(deskDir, "AGY Gateway.command"), []byte(scriptBody), 0o755)
 		}
-		return "Atalho 'AGY Gateway.command' criado em ~/Applications e ~/Desktop.", nil
+		return "Atalho 'AGY Gateway.command' atualizado em ~/Applications e ~/Desktop.", nil
 	}
 
 	appsDir := filepath.Join(home, ".local", "share", "applications")
 	_ = os.MkdirAll(appsDir, 0o755)
+	flag := "--console"
+	termVal := "true"
+	if silent {
+		flag = "--launch-silent"
+		termVal = "false"
+	}
 	desktopBody := fmt.Sprintf(`[Desktop Entry]
 Type=Application
 Name=AGY Mobile Gateway
 Comment=Painel interativo do AGY Mobile Gateway
-Exec="%s" --console
+Exec="%s" %s
 Path=%s
-Terminal=true
+Terminal=%s
 Categories=Development;Utility;
-`, exePath, workDir)
+`, exePath, flag, workDir, termVal)
 	appFile := filepath.Join(appsDir, "agy-gateway.desktop")
 	if err := os.WriteFile(appFile, []byte(desktopBody), 0o755); err != nil {
 		return "", err
@@ -278,7 +300,7 @@ Categories=Development;Utility;
 	if info, err := os.Stat(deskDir); err == nil && info.IsDir() {
 		_ = os.WriteFile(filepath.Join(deskDir, "agy-gateway.desktop"), []byte(desktopBody), 0o755)
 	}
-	return "Atalho 'AGY Mobile Gateway' criado no Menu de Apps e Desktop.", nil
+	return "Atalho 'AGY Mobile Gateway' atualizado no Menu de Apps e Desktop.", nil
 }
 
 func xmlEscape(s string) string {

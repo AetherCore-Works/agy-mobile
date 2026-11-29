@@ -124,10 +124,6 @@ if (Test-Path $OpenVbs) {
     Remove-Item $OpenVbs -Force -ErrorAction SilentlyContinue
 }
 
-$Wsh = New-Object -ComObject WScript.Shell
-$StartupShortcutLegacy = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup\AGY Mobile Gateway.lnk"
-$TaskName = "AGY-Mobile-Gateway"
-
 if ($AutoStart) {
     & $InstallGatewayExe --autostart on
     if ($LASTEXITCODE -ne 0) { throw "Falha ao ativar auto-start" }
@@ -136,42 +132,13 @@ if ($AutoStart) {
     Write-Host "    Auto-start ao ligar/logar desativado (pode alternar no painel [7] a qualquer momento)." -ForegroundColor Green
 }
 
-$UserAppShortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\AGY.lnk"
-$DesktopDir = $Wsh.SpecialFolders("Desktop")
-$DesktopShortcut = if ($DesktopDir) { Join-Path $DesktopDir "AGY.lnk" } else { "" }
-
-foreach ($lnkPath in @($UserAppShortcut, $DesktopShortcut)) {
-    if (-not $lnkPath) { continue }
-    $sc = $Wsh.CreateShortcut($lnkPath)
-    $sc.TargetPath = $InstallGatewayExe
-    $sc.Arguments = "--console"
-    $sc.WorkingDirectory = $WorkspaceDir
-    if (Test-Path (Join-Path $InstallBinDir "agy-gateway.ico")) {
-        $sc.IconLocation = (Join-Path $InstallBinDir "agy-gateway.ico")
-    }
-    $sc.Save()
-}
-
-$ProgramDataShortcut = "C:\ProgramData\Microsoft\Windows\Start Menu\AGY.lnk"
-if (Test-Path $ProgramDataShortcut) {
-    try {
-        $scPub = $Wsh.CreateShortcut($ProgramDataShortcut)
-        $scPub.TargetPath = $InstallGatewayExe
-        $scPub.Arguments = "--console"
-        $scPub.WorkingDirectory = $WorkspaceDir
-        if (Test-Path (Join-Path $InstallBinDir "agy-gateway.ico")) {
-            $scPub.IconLocation = (Join-Path $InstallBinDir "agy-gateway.ico")
-        }
-        $scPub.Save()
-        Write-Host "    Atalho $ProgramDataShortcut atualizado para abrir o painel interativo." -ForegroundColor Green
-    } catch {
-        Write-Host "    Aviso: sem permissao de Admin para editar $ProgramDataShortcut (o .exe alvo ja abre o painel interativo diretamente)." -ForegroundColor Yellow
-    }
-}
+$env:AGY_WORKSPACE = $WorkspaceDir
+& $InstallGatewayExe --sync-shortcuts | Out-Null
+if ($LASTEXITCODE -ne 0) { Write-Host "    Aviso: nao foi possivel sincronizar atalhos automaticamente." -ForegroundColor Yellow }
 
 if ($Start) {
     Write-Host "==> [4/4] Abrindo painel interativo do AGY..." -ForegroundColor Cyan
-    Start-Process -FilePath $InstallGatewayExe -ArgumentList "--console" -WorkingDirectory $WorkspaceDir
+    Start-Process -FilePath $InstallGatewayExe -ArgumentList "--panel" -WorkingDirectory $WorkspaceDir
 }
 
 Write-Host "==> Instalacao Windows concluida! Use o atalho AGY (Menu Iniciar ou Area de Trabalho) para controlar e ativar Auto-Start se quiser." -ForegroundColor Green

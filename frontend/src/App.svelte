@@ -122,6 +122,7 @@
     default_effort: "",
     theme_mode: initialTheme.mode,
     theme_palette: initialTheme.palette,
+    launch_mode: "panel",
   });
   let defaultModel = $state("gemini-4-hydrogen-high");
   let defaultPermission = $state<PermissionMode>("copilot");

@@ -14,6 +14,7 @@
     deleteWebAuthnCredential,
     fetchAuthStatus,
     fetchConversations,
+    fetchSettings,
     fetchTelemetry,
     fetchWatchdog,
     registerWebAuthnPasskey,
@@ -23,6 +24,7 @@
     type AuthStatus,
     type ConversationSummary,
     type GatewaySettings,
+    type LaunchMode,
     type ModelInfo,
     type PermissionMode,
     type TelemetryData,
@@ -96,6 +98,7 @@
   let offset = $state(0);
   let savingSettings = $state(false);
   let settingsSavedMsg = $state("");
+  let settingsErrorMsg = $state("");
   let watchdog = $state<WatchdogState | null>(null);
   let telemetry = $state<TelemetryData | null>(null);
   let authStatus = $state<AuthStatus | null>(null);
@@ -224,12 +227,15 @@
   async function saveSettingsPatch(patch: Partial<GatewaySettings>) {
     savingSettings = true;
     settingsSavedMsg = "";
+    settingsErrorMsg = "";
     try {
       const updated = await updateSettings(patch);
       settings = updated;
       onSettingsSaved(updated);
       settingsSavedMsg = "Salvo permanentemente";
       setTimeout(() => (settingsSavedMsg = ""), 2000);
+    } catch (err: any) {
+      settingsErrorMsg = err?.message || "Erro ao salvar configuração";
     } finally {
       savingSettings = false;
     }
@@ -247,6 +253,11 @@
       if (tab === "chats") {
         load(true);
       } else if (tab === "settings") {
+        fetchSettings()
+          .then((fresh) => {
+            settings = fresh;
+          })
+          .catch(() => {});
         if (watchdogEnabled) {
           fetchWatchdog()
             .then((w) => (watchdog = w))
@@ -296,6 +307,30 @@
       icon: "eye",
     },
   ];
+
+  const launchModeOptions: {
+    value: LaunchMode;
+    label: string;
+    desc: string;
+    icon: "terminal" | "zap";
+  }[] = [
+    {
+      value: "panel",
+      label: "Painel no Terminal",
+      desc: "Abre o terminal com controles [1]..[9], IPs e logs",
+      icon: "terminal",
+    },
+    {
+      value: "silent",
+      label: "Modo Silencioso",
+      desc: "Inicia em segundo plano (sem terminal) e abre no navegador",
+      icon: "zap",
+    },
+  ];
+
+  let activeLaunchMode = $derived<LaunchMode>(
+    settings.launch_mode === "silent" ? "silent" : "panel",
+  );
 </script>
 
 {#if open}
@@ -785,6 +820,54 @@
           </select>
         </div>
 
+        <div>
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-semibold text-[var(--text-secondary)]">
+              Ao Abrir o AGY (Desktop)
+            </span>
+            <span class="text-[10px] font-mono text-[var(--text-faint)] uppercase">
+              {activeLaunchMode === "silent" ? "Silencioso" : "Painel"}
+            </span>
+          </div>
+          <div class="space-y-2">
+            {#each launchModeOptions as opt}
+              <button
+                type="button"
+                disabled={savingSettings}
+                onclick={() => saveSettingsPatch({ launch_mode: opt.value })}
+                class="w-full text-left p-2.5 rounded-xl border transition-all flex items-start gap-2.5 active:scale-[0.99] {activeLaunchMode ===
+                opt.value
+                  ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--text-primary)]'
+                  : 'bg-[var(--bg-input)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:border-[var(--border-strong)]'}"
+              >
+                <Icon
+                  name={opt.icon}
+                  size={16}
+                  class={activeLaunchMode === opt.value
+                    ? "text-[var(--accent-fg)] mt-0.5"
+                    : "text-[var(--text-faint)] mt-0.5"}
+                />
+                <div class="min-w-0 flex-1">
+                  <div class="text-xs font-semibold flex items-center justify-between">
+                    <span>{opt.label}</span>
+                    {#if activeLaunchMode === opt.value}
+                      <Icon name="check" size={14} class="text-[var(--accent-fg)]" />
+                    {/if}
+                  </div>
+                  <div class="text-[11px] text-[var(--text-faint)] mt-0.5">
+                    {opt.desc}
+                  </div>
+                </div>
+              </button>
+            {/each}
+          </div>
+          <p class="text-[10px] text-[var(--text-faint)] mt-1.5">
+            {activeLaunchMode === "silent"
+              ? "Os próximos cliques no atalho AGY abrem só o navegador. Para abrir o terminal depois, volte aqui ou use agy-gateway --panel."
+              : "Ao clicar no atalho AGY, a janela do terminal com opções abre sempre."}
+          </p>
+        </div>
+
         {#if settingsSavedMsg}
           <div
             transition:fade={{ duration: 150 }}
@@ -792,6 +875,16 @@
           >
             <Icon name="check" size={14} />
             <span>{settingsSavedMsg}</span>
+          </div>
+        {/if}
+
+        {#if settingsErrorMsg}
+          <div
+            transition:fade={{ duration: 150 }}
+            class="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-400 text-xs flex items-center gap-2"
+          >
+            <Icon name="alert" size={14} />
+            <span>{settingsErrorMsg}</span>
           </div>
         {/if}
 

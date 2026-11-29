@@ -17,7 +17,7 @@ func TestDBSettingsJobsAndFTS5(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSettings failed: %v", err)
 	}
-	if s["default_permission_mode"] != "copilot" || s["default_model"] != "gemini-4-hydrogen-high" {
+	if s["default_permission_mode"] != "copilot" || s["default_model"] != "gemini-4-hydrogen-high" || s["launch_mode"] != "panel" {
 		t.Fatalf("unexpected defaults: %+v", s)
 	}
 

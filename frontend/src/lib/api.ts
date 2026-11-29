@@ -1,4 +1,5 @@
 export type PermissionMode = 'readonly' | 'copilot' | 'autonomous';
+export type LaunchMode = 'panel' | 'silent';
 
 export interface ModelInfo {
   id: string;
@@ -70,6 +71,8 @@ export interface GatewaySettings {
   default_effort: string;
   theme_mode?: 'dark' | 'light';
   theme_palette?: 'sky' | 'emerald' | 'violet' | 'indigo' | 'amber' | 'rose';
+  launch_mode?: LaunchMode;
+  launch_mode_configured?: boolean;
 }
 
 export interface OutboxFile {
@@ -141,6 +144,10 @@ export async function updateSettings(patch: Partial<GatewaySettings>): Promise<G
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
   });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err?.detail || `Erro HTTP ${res.status}`);
+  }
   return res.json();
 }
 

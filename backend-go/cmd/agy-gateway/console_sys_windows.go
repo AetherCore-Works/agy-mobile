@@ -3,12 +3,14 @@
 package main
 
 import (
+	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unicode/utf16"
 	"unsafe"
 
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/config"
@@ -16,14 +18,17 @@ import (
 )
 
 const (
-	createNoWindowFlag = 0x08000000
-	winTaskName        = "AGY-Mobile-Gateway"
+	createNoWindowFlag        = 0x08000000
+	createNewProcessGroupFlag = 0x00000200
+	winTaskName               = "AGY-Mobile-Gateway"
 )
 
 var (
-	kernel32DLL         = windows.NewLazySystemDLL("kernel32.dll")
-	procSetConsoleTitle = kernel32DLL.NewProc("SetConsoleTitleW")
-	procSetOutputCP     = kernel32DLL.NewProc("SetConsoleOutputCP")
+	kernel32DLL               = windows.NewLazySystemDLL("kernel32.dll")
+	procSetConsoleTitle       = kernel32DLL.NewProc("SetConsoleTitleW")
+	procSetOutputCP           = kernel32DLL.NewProc("SetConsoleOutputCP")
+	procGetConsoleProcessList = kernel32DLL.NewProc("GetConsoleProcessList")
+	procFreeConsole           = kernel32DLL.NewProc("FreeConsole")
 )
 
 type supervisorPlatformHandle struct {
@@ -75,6 +80,20 @@ func (h *supervisorPlatformHandle) closeHandle() {
 
 func setChildProcAttrs(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindowFlag}
+}
+
+func setDetachedDaemonProcAttrs(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindowFlag | createNewProcessGroupFlag}
+}
+
+func detachConsoleIfSoleOwner() bool {
+	var pids [4]uint32
+	count, _, _ := procGetConsoleProcessList.Call(uintptr(unsafe.Pointer(&pids[0])), uintptr(len(pids)))
+	if count == 1 {
+		_, _, _ = procFreeConsole.Call()
+		return true
+	}
+	return false
 }
 
 func terminateChild(cmd *exec.Cmd) {
@@ -213,34 +232,75 @@ func setSystemAutoStart(enable bool, exePath, workDir string, cfg config.Gateway
 	return nil
 }
 
-func createAppShortcuts(exePath, workDir string) (string, error) {
+func syncAppShortcutsForMode(exePath, workDir, mode string) (string, error) {
 	iconPath := filepath.Join(filepath.Dir(exePath), "agy-gateway.ico")
 	if _, err := os.Stat(iconPath); err != nil {
 		iconPath = exePath
 	}
+
+	targetPath := exePath
+	targetArgs := "--console"
+	modeLabel := "Painel no Terminal"
+	if norm, ok := normalizeLaunchMode(mode); ok && norm == launchModeSilent {
+		silentVbs := filepath.Join(filepath.Dir(exePath), "agy-launch-silent.vbs")
+		vbsBody := fmt.Sprintf(`CreateObject("WScript.Shell").Run """%s"" --launch-silent", 0, False`, exePath) + "\r\n"
+		if err := os.WriteFile(silentVbs, []byte(vbsBody), 0o644); err != nil {
+			return "", err
+		}
+		sysRoot := strings.TrimSpace(os.Getenv("SystemRoot"))
+		if sysRoot == "" {
+			targetPath = "wscript.exe"
+		} else {
+			targetPath = filepath.Join(sysRoot, "System32", "wscript.exe")
+		}
+		targetArgs = fmt.Sprintf(`//B //NoLogo "%s"`, silentVbs)
+		modeLabel = "Modo Silencioso (navegador em 2o plano)"
+	}
+
 	startLnk := filepath.Join(os.Getenv("APPDATA"), "Microsoft", "Windows", "Start Menu", "Programs", "AGY.lnk")
+	pubLnk := `C:\ProgramData\Microsoft\Windows\Start Menu\AGY.lnk`
 	psScript := fmt.Sprintf(
-		`$w = New-Object -ComObject WScript.Shell; `+
+		`$ErrorActionPreference = 'Stop'; `+
+			`$w = New-Object -ComObject WScript.Shell; `+
 			`$desk = $w.SpecialFolders('Desktop'); `+
 			`foreach ($dest in @('%s', (Join-Path $desk 'AGY.lnk'))) { `+
 			`  if (-not (Split-Path $dest)) { continue }; `+
 			`  $s = $w.CreateShortcut($dest); `+
 			`  $s.TargetPath = '%s'; `+
-			`  $s.Arguments = '--console'; `+
+			`  $s.Arguments = '%s'; `+
 			`  $s.WorkingDirectory = '%s'; `+
 			`  $s.IconLocation = '%s'; `+
 			`  $s.Save() `+
-			`}`,
+			`}; `+
+			`$pub = '%s'; `+
+			`if (Test-Path $pub) { try { $sp = $w.CreateShortcut($pub); $sp.TargetPath = '%s'; $sp.Arguments = '%s'; $sp.WorkingDirectory = '%s'; $sp.IconLocation = '%s'; $sp.Save() } catch {} }; `+
+			`exit 0`,
 		escapeSingleQuotesPS(startLnk),
-		escapeSingleQuotesPS(exePath),
+		escapeSingleQuotesPS(targetPath),
+		escapeSingleQuotesPS(targetArgs),
+		escapeSingleQuotesPS(workDir),
+		escapeSingleQuotesPS(iconPath),
+		escapeSingleQuotesPS(pubLnk),
+		escapeSingleQuotesPS(targetPath),
+		escapeSingleQuotesPS(targetArgs),
 		escapeSingleQuotesPS(workDir),
 		escapeSingleQuotesPS(iconPath),
 	)
-	out, err := exec.Command("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", psScript).CombinedOutput()
+	out, err := exec.Command("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", encodePSCommand(psScript)).CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("%v (%s)", err, strings.TrimSpace(string(out)))
 	}
-	return "Atalhos 'AGY' criados no Menu Iniciar e Área de Trabalho.", nil
+	return fmt.Sprintf("Atalhos 'AGY' atualizados (%s) no Menu Iniciar e Area de Trabalho.", modeLabel), nil
+}
+
+func encodePSCommand(script string) string {
+	u16 := utf16.Encode([]rune(script))
+	buf := make([]byte, len(u16)*2)
+	for i, r := range u16 {
+		buf[i*2] = byte(r)
+		buf[i*2+1] = byte(r >> 8)
+	}
+	return base64.StdEncoding.EncodeToString(buf)
 }
 
 func escapeSingleQuotesPS(s string) string {

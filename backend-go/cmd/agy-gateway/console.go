@@ -31,11 +31,19 @@ func envTruthy(raw string) bool {
 	}
 }
 
+type consoleStartupAction string
+
+const (
+	consoleActionServer       consoleStartupAction = "server"
+	consoleActionPanel        consoleStartupAction = "panel"
+	consoleActionSilentLaunch consoleStartupAction = "silent"
+)
+
 func shouldRunConsoleController(goos string, args []string, headlessEnv, noConsoleEnv string, interactive bool) bool {
 	if slices.Contains(args, "--daemon") || envTruthy(headlessEnv) {
 		return false
 	}
-	if slices.Contains(args, "--console") {
+	if slices.Contains(args, "--console") || slices.Contains(args, "--panel") {
 		return true
 	}
 	// Interactive console panel is automatic only on Windows (double-click UX).
@@ -49,6 +57,28 @@ func shouldRunConsoleController(goos string, args []string, headlessEnv, noConso
 	return true
 }
 
+func resolveConsoleStartupAction(goos string, args []string, headlessEnv, noConsoleEnv string, interactive bool, prefs launchPrefs) consoleStartupAction {
+	if slices.Contains(args, "--daemon") || envTruthy(headlessEnv) {
+		return consoleActionServer
+	}
+	if slices.Contains(args, "--launch-silent") {
+		return consoleActionSilentLaunch
+	}
+	if slices.Contains(args, "--panel") {
+		return consoleActionPanel
+	}
+	if !shouldRunConsoleController(goos, args, headlessEnv, noConsoleEnv, interactive) {
+		return consoleActionServer
+	}
+	if !prefs.Configured {
+		return consoleActionPanel
+	}
+	if prefs.Mode == launchModeSilent {
+		return consoleActionSilentLaunch
+	}
+	return consoleActionPanel
+}
+
 func maybeRunConsoleController() bool {
 	args := os.Args[1:]
 
@@ -57,29 +87,46 @@ func maybeRunConsoleController() bool {
 		return true
 	}
 
-	if !shouldRunConsoleController(
+	if slices.Contains(args, "--sync-shortcuts") {
+		ensureDefaultConfigEnv()
+		cfg := config.Load()
+		prefs := readLaunchPrefs(cfg.Dirs.DataDir)
+		exePath, err := os.Executable()
+		if err != nil {
+			exePath = "agy-gateway"
+		}
+		msg, err := syncAppShortcutsForMode(exePath, resolveConsoleWorkDir(cfg.Dirs.DataDir), prefs.Mode)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Erro ao sincronizar atalhos: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println(msg)
+		return true
+	}
+
+	ensureDefaultConfigEnv()
+	cfg := config.Load()
+	prefs := readLaunchPrefs(cfg.Dirs.DataDir)
+
+	action := resolveConsoleStartupAction(
 		runtime.GOOS,
 		args,
 		os.Getenv("AGY_HEADLESS"),
 		os.Getenv("AGY_NO_CONSOLE"),
 		isInteractiveConsole(),
-	) {
+		prefs,
+	)
+
+	switch action {
+	case consoleActionSilentLaunch:
+		runSilentLauncher(cfg)
+		return true
+	case consoleActionPanel:
+		runControlConsoleUI(cfg)
+		return true
+	default:
 		return false
 	}
-
-	ensureDefaultConfigEnv()
-	cfg := config.Load()
-
-	if isGatewayHealthyLocal(cfg.Port) && strings.TrimSpace(os.Getenv("NO_SINGLE_INSTANCE_OPEN")) == "" {
-		prepareConsoleDisplay()
-		fmt.Printf("AGY Mobile Gateway já está rodando em http://127.0.0.1:%s. Abrindo no navegador...\n", cfg.Port)
-		openGatewayAppWindow(cfg.Port)
-		time.Sleep(1100 * time.Millisecond)
-		return true
-	}
-
-	runControlConsoleUI(cfg)
-	return true
 }
 
 func hasArgPrefix(args []string, prefix string) bool {
@@ -153,10 +200,8 @@ func ensureDefaultConfigEnv() {
 		return
 	}
 	// Do not write inside unit tests or go-build temp runs
-	if exe, err := os.Executable(); err == nil {
-		if strings.Contains(strings.ToLower(exe), "go-build") {
-			return
-		}
+	if isGoTestProcess() {
+		return
 	}
 	if _, err := os.Stat(".env"); err == nil {
 		return
@@ -405,12 +450,94 @@ func (s *consoleSupervisor) statusNotice() string {
 	return s.lastNotice
 }
 
+func spawnDetachedGatewayDaemon(exePath, workDir string, cfg config.GatewaySettings) error {
+	logDir := filepath.Join(cfg.Dirs.DataDir, "logs")
+	_ = os.MkdirAll(logDir, 0o755)
+	logPath := filepath.Join(logDir, "gateway.err.log")
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		f = nil
+	}
+	cmd := exec.Command(exePath, "--daemon", "--with-sidecars")
+	cmd.Dir = workDir
+	cmd.Env = append(os.Environ(), "AGY_HEADLESS=1")
+	setDetachedDaemonProcAttrs(cmd)
+	if f != nil {
+		cmd.Stdout = f
+		cmd.Stderr = f
+	}
+	if err := cmd.Start(); err != nil {
+		if f != nil {
+			_ = f.Close()
+		}
+		return err
+	}
+	if f != nil {
+		_ = f.Close()
+	}
+	_ = cmd.Process.Release()
+	return nil
+}
+
+func waitForLocalGateway(port string, attempts int) bool {
+	for range attempts {
+		if isGatewayHealthyLocal(port) {
+			return true
+		}
+		time.Sleep(120 * time.Millisecond)
+	}
+	return false
+}
+
+func runSilentLauncher(cfg config.GatewaySettings) {
+	detached := detachConsoleIfSoleOwner()
+	exePath, err := os.Executable()
+	if err != nil || strings.TrimSpace(exePath) == "" {
+		exePath = "agy-gateway"
+	}
+	workDir := resolveConsoleWorkDir(cfg.Dirs.DataDir)
+
+	if !isGatewayHealthyLocal(cfg.Port) {
+		if !detached {
+			fmt.Println("Iniciando AGY em modo silencioso e abrindo navegador...")
+		}
+		if err := spawnDetachedGatewayDaemon(exePath, workDir, cfg); err == nil {
+			_ = waitForLocalGateway(cfg.Port, 50)
+		}
+	}
+	openGatewayAppWindow(cfg.Port)
+}
+
+func handoffToBackground(sup *consoleSupervisor) bool {
+	sup.mu.Lock()
+	hasOwnedChildren := len(sup.children) > 0
+	sup.mu.Unlock()
+
+	if hasOwnedChildren || !isGatewayHealthyLocal(sup.cfg.Port) {
+		sup.stopAll()
+		sup.handle.closeHandle()
+		if err := spawnDetachedGatewayDaemon(sup.exePath, sup.workDir, sup.cfg); err != nil {
+			sup.setNotice("Falha ao transferir para 2o plano: " + err.Error())
+			sup.handle = newSupervisorPlatformHandle()
+			return false
+		}
+		_ = waitForLocalGateway(sup.cfg.Port, 50)
+	} else {
+		sup.handle.closeHandle()
+	}
+	openGatewayAppWindow(sup.cfg.Port)
+	return true
+}
+
 func runControlConsoleUI(cfg config.GatewaySettings) {
 	prepareConsoleDisplay()
 
 	sup := newConsoleSupervisor(cfg)
+	keepRunning := false
 	defer func() {
-		sup.stopAll()
+		if !keepRunning {
+			sup.stopAll()
+		}
 		sup.handle.closeHandle()
 	}()
 
@@ -474,11 +601,32 @@ func runControlConsoleUI(cfg config.GatewaySettings) {
 				}
 				renderConsoleScreen(sup)
 			case "8":
-				msg, err := createAppShortcuts(sup.exePath, sup.workDir)
+				curPrefs := readLaunchPrefs(sup.cfg.Dirs.DataDir)
+				msg, err := syncAppShortcutsForMode(sup.exePath, sup.workDir, curPrefs.Mode)
 				if err != nil {
 					sup.setNotice("Erro ao criar atalho: " + err.Error())
 				} else {
 					sup.setNotice(msg)
+				}
+				renderConsoleScreen(sup)
+			case "9", "m":
+				curPrefs := readLaunchPrefs(sup.cfg.Dirs.DataDir)
+				nextMode := launchModeSilent
+				if curPrefs.Mode == launchModeSilent {
+					nextMode = launchModePanel
+				}
+				if _, err := applyLaunchModeSetting(sup.cfg, nextMode); err != nil {
+					sup.setNotice("Erro ao salvar modo: " + err.Error())
+				} else if nextMode == launchModeSilent {
+					sup.setNotice("Modo SILENCIOSO salvo! Proximas aberturas vao direto pro navegador (use [B] p/ esconder agora).")
+				} else {
+					sup.setNotice("Modo PAINEL NO TERMINAL salvo! Clicar em AGY sempre abrira este painel.")
+				}
+				renderConsoleScreen(sup)
+			case "b":
+				if handoffToBackground(sup) {
+					keepRunning = true
+					return
 				}
 				renderConsoleScreen(sup)
 			case "q", "\x1b":
@@ -496,6 +644,7 @@ func renderConsoleScreen(sup *consoleSupervisor) {
 	cockpitUp := isLocalPortOpen(8099)
 	ttydUp := isLocalPortOpen(7681)
 	autoOn, autoDesc := isSystemAutoStartEnabled()
+	prefs := readLaunchPrefs(sup.cfg.Dirs.DataDir)
 	lanIPs := detectLANIPs()
 
 	fmt.Print("\033[2J\033[H")
@@ -511,6 +660,14 @@ func renderConsoleScreen(sup *consoleSupervisor) {
 		fmt.Printf("  Auto-Start   : \033[32m[ ON ]\033[0m  %s\n", autoDesc)
 	} else {
 		fmt.Println("  Auto-Start   : \033[90m[ OFF ]\033[0m Ao iniciar o sistema (use [7] para mudar)")
+	}
+	if prefs.Mode == launchModeSilent {
+		fmt.Println("  Ao Abrir     : \033[36m[ SILENCIOSO ]\033[0m Sem terminal (abre direto no navegador)")
+	} else {
+		fmt.Println("  Ao Abrir     : \033[32m[ PAINEL TERMINAL ]\033[0m Abre esta janela de controle")
+	}
+	if !prefs.Configured {
+		fmt.Println("  \033[33m* 1a execucao: use [9] para escolher Silencioso/Painel (ou no Painel Web).\033[0m")
 	}
 	fmt.Printf("  Workspace    : %s\n", sup.workDir)
 	fmt.Println("----------------------------------------------------------------")
@@ -536,6 +693,7 @@ func renderConsoleScreen(sup *consoleSupervisor) {
 	fmt.Println("  [3] Reiniciar             [4] Abrir no Navegador")
 	fmt.Println("  [5] Ver log recente       [6] Atualizar status")
 	fmt.Println("  [7] Auto-Start no boot    [8] Criar Atalho App (Desktop/Menu)")
+	fmt.Println("  [9] Ao Abrir: Painel/Silencioso  [B] Ir p/ 2o plano (esconder)")
 	fmt.Println("  [Q] Desligar e Fechar terminal")
 	fmt.Println("================================================================")
 	if msg := sup.statusNotice(); msg != "" {

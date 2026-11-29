@@ -77,3 +77,62 @@ func TestBuildTtydArgsBindsLoopback(t *testing.T) {
 		}
 	}
 }
+
+func TestLaunchPrefsPersistenceAndStartupAction(t *testing.T) {
+	dataDir := t.TempDir()
+
+	// Fresh install (no file yet): must default to panel + Configured=false so first run opens options terminal.
+	firstRun := readLaunchPrefs(dataDir)
+	if firstRun.Mode != launchModePanel || firstRun.Configured {
+		t.Fatalf("expected first-run defaults (panel, configured=false), got %+v", firstRun)
+	}
+
+	if err := writeLaunchPrefs(dataDir, "SILENT", true); err != nil {
+		t.Fatalf("writeLaunchPrefs silent failed: %v", err)
+	}
+	gotSilent := readLaunchPrefs(dataDir)
+	if gotSilent.Mode != launchModeSilent || !gotSilent.Configured {
+		t.Fatalf("expected silent/configured=true, got %+v", gotSilent)
+	}
+
+	if err := writeLaunchPrefs(dataDir, launchModePanel, true); err != nil {
+		t.Fatalf("writeLaunchPrefs panel failed: %v", err)
+	}
+	gotPanel := readLaunchPrefs(dataDir)
+	if gotPanel.Mode != launchModePanel || !gotPanel.Configured {
+		t.Fatalf("expected panel/configured=true, got %+v", gotPanel)
+	}
+
+	cases := []struct {
+		name        string
+		goos        string
+		args        []string
+		headlessEnv string
+		noConsole   string
+		interactive bool
+		prefs       launchPrefs
+		want        consoleStartupAction
+	}{
+		{"windows first run opens panel", "windows", nil, "", "", true, firstRun, consoleActionPanel},
+		{"windows first run --console opens panel", "windows", []string{"--console"}, "", "", true, firstRun, consoleActionPanel},
+		{"windows configured panel stays panel", "windows", []string{"--console"}, "", "", true, gotPanel, consoleActionPanel},
+		{"windows configured silent double-click runs silent", "windows", nil, "", "", true, gotSilent, consoleActionSilentLaunch},
+		{"windows configured silent --console shortcut runs silent", "windows", []string{"--console"}, "", "", true, gotSilent, consoleActionSilentLaunch},
+		{"windows configured silent overridden by --panel", "windows", []string{"--panel"}, "", "", true, gotSilent, consoleActionPanel},
+		{"--launch-silent runs silent even non-interactive", "windows", []string{"--launch-silent"}, "", "", false, firstRun, consoleActionSilentLaunch},
+		{"--daemon always runs server", "windows", []string{"--daemon"}, "", "", false, gotSilent, consoleActionServer},
+		{"AGY_HEADLESS always runs server", "windows", []string{"--console"}, "1", "", true, gotPanel, consoleActionServer},
+		{"linux default stays server", "linux", nil, "", "", true, gotSilent, consoleActionServer},
+		{"linux --console respects silent", "linux", []string{"--console"}, "", "", true, gotSilent, consoleActionSilentLaunch},
+		{"linux --panel forces panel", "linux", []string{"--panel"}, "", "", true, gotSilent, consoleActionPanel},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveConsoleStartupAction(tc.goos, tc.args, tc.headlessEnv, tc.noConsole, tc.interactive, tc.prefs)
+			if got != tc.want {
+				t.Fatalf("resolveConsoleStartupAction(...) = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

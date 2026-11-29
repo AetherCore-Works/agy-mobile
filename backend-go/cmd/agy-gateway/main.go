@@ -89,6 +89,7 @@ type settingsUpdateRequest struct {
 	DefaultEffort         *string `json:"default_effort"`
 	ThemeMode             *string `json:"theme_mode"`
 	ThemePalette          *string `json:"theme_palette"`
+	LaunchMode            *string `json:"launch_mode"`
 }
 
 type wolRequest struct {
@@ -389,9 +390,9 @@ func buildAppMuxWithAuth(
 				"id":   rpID,
 			},
 			"user": map[string]string{
-				"id":           "YWd5LWFkbWlu",
-				"name":         "agy-owner",
-				"displayName":  "AGY Owner",
+				"id":          "YWd5LWFkbWlu",
+				"name":        "agy-owner",
+				"displayName": "AGY Owner",
 			},
 			"pubKeyCredParams": []map[string]any{
 				{"type": "public-key", "alg": -7},
@@ -696,6 +697,9 @@ func buildAppMuxWithAuth(
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
 			return
 		}
+		prefs := readLaunchPrefs(cfg.Dirs.DataDir)
+		settings["launch_mode"] = prefs.Mode
+		settings["launch_mode_configured"] = prefs.Configured
 		writeJSON(w, http.StatusOK, settings)
 	})
 
@@ -733,10 +737,33 @@ func buildAppMuxWithAuth(
 			}
 			patch["theme_palette"] = *body.ThemePalette
 		}
+		var updatedPrefs *launchPrefs
+		if body.LaunchMode != nil {
+			normMode, ok := normalizeLaunchMode(*body.LaunchMode)
+			if !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "Modo de inicialização inválido"})
+				return
+			}
+			savedPrefs, err := applyLaunchModeSetting(cfg, normMode)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
+				return
+			}
+			updatedPrefs = &savedPrefs
+			patch["launch_mode"] = savedPrefs.Mode
+		}
 		updated, err := store.UpdateSettings(patch)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
 			return
+		}
+		if updatedPrefs != nil {
+			updated["launch_mode"] = updatedPrefs.Mode
+			updated["launch_mode_configured"] = updatedPrefs.Configured
+		} else {
+			prefs := readLaunchPrefs(cfg.Dirs.DataDir)
+			updated["launch_mode"] = prefs.Mode
+			updated["launch_mode_configured"] = prefs.Configured
 		}
 		writeJSON(w, http.StatusOK, updated)
 	})
