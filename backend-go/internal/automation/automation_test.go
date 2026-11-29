@@ -402,3 +402,65 @@ func TestSchedulerEvolutionOffPeakCronTrigger(t *testing.T) {
 	case <-time.After(40 * time.Millisecond):
 	}
 }
+
+func TestNotifierDispatchAegysUnifiedPush(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	type notifyReq struct {
+		Platform    string   `json:"platform"`
+		Recipient   string   `json:"recipient"`
+		Text        string   `json:"text"`
+		OutboxFiles []string `json:"outbox_files"`
+	}
+	var got []notifyReq
+	var authSeen string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/notify" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		authSeen = r.Header.Get("Authorization")
+		var req notifyReq
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		got = append(got, req)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	t.Setenv("AEGYS_NOTIFY_URL", srv.URL)
+	t.Setenv("AEGYS_NOTIFY_TOKEN", "secret-notify-tok")
+	t.Setenv("AEGYS_NOTIFY_TARGETS", "telegram:111, discord:222, invalid_entry")
+
+	n := NewNotifier(store)
+	n.desktopNotifyFn = func(context.Context, string, string, string) (bool, error) { return false, nil }
+	sendFalse := false
+	res := n.Dispatch(context.Background(), AlertInput{
+		Source:      "cron",
+		Severity:    "info",
+		Title:       "Daily Summary",
+		Message:     "All checks green.",
+		SendNtfy:    &sendFalse,
+		SendPush:    &sendFalse,
+		OutboxFiles: []string{"report.pdf"},
+	})
+
+	if res.AegysSent != 2 || res.AegysFailed != 0 || res.AegysError != "" {
+		t.Fatalf("unexpected Aegys dispatch result: %+v", res)
+	}
+	if authSeen != "Bearer secret-notify-tok" {
+		t.Fatalf("expected Bearer auth, got %q", authSeen)
+	}
+	if len(got) != 2 || got[0].Platform != "telegram" || got[0].Recipient != "111" || got[1].Platform != "discord" || got[1].Recipient != "222" {
+		t.Fatalf("unexpected notify requests: %+v", got)
+	}
+	if len(got[0].OutboxFiles) != 1 || got[0].OutboxFiles[0] != "report.pdf" {
+		t.Fatalf("expected outbox_files forwarded, got %+v", got[0].OutboxFiles)
+	}
+}
