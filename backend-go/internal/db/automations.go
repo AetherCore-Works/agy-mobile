@@ -42,6 +42,7 @@ type AlertConfig struct {
 	NtfyURL           string `json:"ntfy_url"`
 	WebPushEnabled    bool   `json:"web_push_enabled"`
 	NotifyDesktop     bool   `json:"notify_desktop"`
+	NotifyAegys       bool   `json:"notify_aegys"`
 }
 
 // AlertEvent represents a persisted notification sent by Cron or active hardware/job watchers.
@@ -80,6 +81,7 @@ func DefaultAlertConfig() AlertConfig {
 		NtfyURL:           ntfyURL,
 		WebPushEnabled:    true,
 		NotifyDesktop:     true,
+		NotifyAegys:       true,
 	}
 }
 

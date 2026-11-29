@@ -331,6 +331,7 @@ export interface AlertConfig {
   ntfy_url: string;
   web_push_enabled: boolean;
   notify_desktop: boolean;
+  notify_aegys: boolean;
 }
 
 export interface AlertEvent {

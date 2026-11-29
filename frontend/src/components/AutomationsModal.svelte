@@ -66,6 +66,7 @@
     ntfy_url: "https://ntfy.sh",
     web_push_enabled: true,
     notify_desktop: true,
+    notify_aegys: true,
   });
 
   // Browser notification + Web Push status
@@ -1163,6 +1164,24 @@
               <input
                 type="checkbox"
                 bind:checked={alertConfig.notify_desktop}
+              />
+            </label>
+
+            <label
+              class="p-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-between gap-2 cursor-pointer"
+            >
+              <div>
+                <div class="text-xs font-medium text-[var(--text-primary)]">
+                  Notificar Aegys Bot (Discord / Telegram / WhatsApp)
+                </div>
+                <div class="text-[10px] text-[var(--text-faint)]">
+                  Encaminha alertas e conclusões de tasks para os canais configurados
+                  em AEGYS_NOTIFY_TARGETS.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                bind:checked={alertConfig.notify_aegys}
               />
             </label>
 
