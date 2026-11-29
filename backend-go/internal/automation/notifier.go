@@ -170,7 +170,8 @@ func (n *Notifier) Dispatch(ctx context.Context, in AlertInput) DispatchResult {
 		}
 	}
 
-	if in.SendAegys == nil || *in.SendAegys {
+	allowAegys := cfg.NotifyAegys && (in.SendAegys == nil || *in.SendAegys)
+	if allowAegys {
 		sent, failed, aegysErr := n.broadcastAegys(ctx, in)
 		res.AegysSent = sent
 		res.AegysFailed = failed
