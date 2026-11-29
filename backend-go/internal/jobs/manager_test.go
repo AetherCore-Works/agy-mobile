@@ -26,11 +26,11 @@ func TestBuildAgentPromptPlacesUserPromptFirst(t *testing.T) {
 	}
 
 	got := m.buildAgentPrompt("Verificar temperaturas do servidor", nil)
-	if !strings.HasPrefix(got, "Verificar temperaturas do servidor") {
-		t.Fatalf("expected user prompt first, got: %q", got)
+	if got != "Verificar temperaturas do servidor" {
+		t.Fatalf("expected unmodified user prompt without harness injection, got: %q", got)
 	}
-	if !strings.Contains(got, "[Contexto AGY Mobile Outbox:") {
-		t.Fatalf("expected outbox context suffix, got: %q", got)
+	if strings.Contains(got, "[Contexto AGY Mobile Outbox:") || strings.Contains(got, "Preferências e Regras Aprendidas") {
+		t.Fatalf("unexpected harness injection in prompt: %q", got)
 	}
 	if title := runner.ExtractConversationTitle(got, "Conversa", 55); title != "Verificar temperaturas do servidor" {
 		t.Fatalf("unexpected extracted title: %q", title)
@@ -88,11 +88,8 @@ func TestLearnedRuleInjectionAndTelemetryRecording(t *testing.T) {
 
 	mgr := NewManager(cfg, store, runner.Create(cfg))
 	prompt := mgr.buildAgentPrompt("Verifique docker ps", nil)
-	if !strings.HasPrefix(prompt, "Verifique docker ps") {
-		t.Fatalf("expected user prompt first even with learned rule suffix, got %q", prompt)
-	}
-	if !strings.Contains(prompt, "Preferências e Regras Aprendidas (Aegys)") || !strings.Contains(prompt, "tópicos curtos") {
-		t.Fatalf("expected learned Aegys rule injected into agent prompt, got %q", prompt)
+	if prompt != "Verifique docker ps" {
+		t.Fatalf("expected pure user prompt without Aegys rule injection, got %q", prompt)
 	}
 
 	slash := "/review"

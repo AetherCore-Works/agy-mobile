@@ -502,11 +502,11 @@ func (t *TelegramBot) HandleUpdate(ctx context.Context, upd TelegramUpdate) (acc
 		convPtr = &existingConv
 	}
 
-	autoModel, copilotPerm := "auto", "copilot"
+	ollamaModel, copilotPerm := t.Mgr.ResolveLocalOllamaModel(ctx), "copilot"
 	started, err := t.Mgr.StartJob(ctx, jobs.CreateRequest{
 		Prompt:         prompt,
 		ConversationID: convPtr,
-		Model:          &autoModel,
+		Model:          &ollamaModel,
 		PermissionMode: &copilotPerm,
 		AttachedFiles:  attached,
 	})

@@ -134,6 +134,17 @@ func (m *Manager) RouteAutoModel(ctx context.Context, prompt string, attached []
 	}
 
 	if enabled, _ := m.cfg.Mods["ollama"].(bool); enabled {
+		if local := m.ResolveLocalOllamaModel(ctx); local != "" {
+			return local
+		}
+	}
+	return "gemini-4-hydrogen-high"
+}
+
+// ResolveLocalOllamaModel returns the best available local Ollama model ID (always prefixed with "ollama:"),
+// or "ollama:qwen3:8b" as a safe non-Antigravity default for bots/webhooks.
+func (m *Manager) ResolveLocalOllamaModel(ctx context.Context) string {
+	if enabled, _ := m.cfg.Mods["ollama"].(bool); enabled {
 		localModels := m.runner.ListOllamaModels(ctx)
 		ids := map[string]bool{}
 		for _, lm := range localModels {
@@ -148,56 +159,26 @@ func (m *Manager) RouteAutoModel(ctx context.Context, prompt string, attached []
 			return localModels[0].ID
 		}
 	}
-	return "gemini-4-hydrogen-high"
+	return "ollama:qwen3:8b"
 }
 
-// buildAgentPrompt appends learned Aegys rules and mobile Inbox/Outbox context to non-slash prompts so the user's prompt stays first for CLI title/preview extraction.
+// buildAgentPrompt passes the user's prompt cleanly without harness/system-rule injection.
+// Only explicit per-message file attachments uploaded by the user are appended.
 func (m *Manager) buildAgentPrompt(userPrompt string, attachedFiles []string) string {
 	trimmed := strings.TrimSpace(userPrompt)
-	if strings.HasPrefix(trimmed, "/") && len(attachedFiles) == 0 {
+	if len(attachedFiles) == 0 {
 		return trimmed
 	}
 
-	var suffix strings.Builder
-	if m.store != nil {
-		if rules, err := m.store.ListEnabledAegysRules(6); err == nil && len(rules) > 0 {
-			suffix.WriteString("[Preferências e Regras Aprendidas (Aegys):")
-			totalLen := 0
-			for _, rule := range rules {
-				item := " - " + strings.TrimSpace(rule.Content)
-				if totalLen+len(item) > 700 {
-					break
-				}
-				suffix.WriteString("\n" + item)
-				totalLen += len(item)
-			}
-			suffix.WriteString("]\n")
-		}
-	}
-	if len(attachedFiles) > 0 {
-		fmt.Fprintf(
-			&suffix,
-			"[Arquivos anexados pelo usuário em %s: %s. Inspecione-os usando read_file conforme necessário.]\n",
-			m.cfg.Dirs.InboxDir,
-			strings.Join(attachedFiles, ", "),
-		)
-	}
-	if m.cfg.Dirs.OutboxDir != "" {
-		fmt.Fprintf(
-			&suffix,
-			"[Contexto AGY Mobile Outbox: Diretório para download no celular: %s. Sempre que o usuário pedir para baixar, exportar, enviar para o outbox ou disponibilizar qualquer arquivo/relatório/zip/script para o celular, salve ou copie o arquivo final obrigatoriamente dentro de %s e cite o nome exato do arquivo na resposta.]\n",
-			m.cfg.Dirs.OutboxDir,
-			m.cfg.Dirs.OutboxDir,
-		)
-	}
-	ctxBlock := strings.TrimSpace(suffix.String())
-	if ctxBlock == "" {
-		return trimmed
-	}
+	attachNote := fmt.Sprintf(
+		"[Arquivos anexados pelo usuário em %s: %s. Inspecione-os usando read_file conforme necessário.]",
+		m.cfg.Dirs.InboxDir,
+		strings.Join(attachedFiles, ", "),
+	)
 	if trimmed == "" {
-		return ctxBlock
+		return attachNote
 	}
-	return trimmed + "\n\n" + ctxBlock
+	return trimmed + "\n\n" + attachNote
 }
 
 func extractSlashCommand(req CreateRequest, userPrompt string) string {

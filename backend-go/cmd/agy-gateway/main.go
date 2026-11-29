@@ -1380,15 +1380,19 @@ func buildAppMuxWithAuth(
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "Host offline"})
 			return
 		}
-		if body.Model == "" {
-			body.Model = "auto"
+		model := strings.TrimSpace(body.Model)
+		if !strings.HasPrefix(strings.ToLower(model), "ollama:") {
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"detail": "Webhooks externos só podem usar modelos locais (ollama:*). Acesso automatizado ao Google Antigravity está bloqueado.",
+			})
+			return
 		}
 		if body.PermissionMode == "" {
 			body.PermissionMode = "copilot"
 		}
 		started, err := mgr.StartJob(req.Context(), jobs.CreateRequest{
 			Prompt:         body.Prompt,
-			Model:          &body.Model,
+			Model:          &model,
 			PermissionMode: &body.PermissionMode,
 			ConversationID: body.ConversationID,
 		})
@@ -1482,10 +1486,10 @@ func buildAppMuxWithAuth(
 			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "offline": true})
 			return
 		}
-		autoModel, copilotPerm := "auto", "copilot"
+		ollamaModel, copilotPerm := mgr.ResolveLocalOllamaModel(req.Context()), "copilot"
 		started, err := mgr.StartJob(req.Context(), jobs.CreateRequest{
 			Prompt:         text,
-			Model:          &autoModel,
+			Model:          &ollamaModel,
 			PermissionMode: &copilotPerm,
 		})
 		if err != nil {
@@ -1543,10 +1547,10 @@ func buildAppMuxWithAuth(
 			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "Prompt vazio"})
 			return
 		}
-		autoModel, copilotPerm := "auto", "copilot"
+		ollamaModel, copilotPerm := mgr.ResolveLocalOllamaModel(req.Context()), "copilot"
 		started, err := mgr.StartJob(req.Context(), jobs.CreateRequest{
 			Prompt:         body.Prompt,
-			Model:          &autoModel,
+			Model:          &ollamaModel,
 			PermissionMode: &copilotPerm,
 		})
 		if err != nil {

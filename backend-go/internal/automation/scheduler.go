@@ -348,7 +348,22 @@ func (s *Scheduler) runNativeCheckAutomation(ctx context.Context, a db.Automatio
 }
 
 func (s *Scheduler) runPromptAutomation(ctx context.Context, a db.Automation, runAt, nextAt string) {
-	model := a.Model
+	model := strings.TrimSpace(a.Model)
+	if !strings.HasPrefix(strings.ToLower(model), "ollama:") {
+		errMsg := "Bloqueado por política de segurança: automações agendadas não podem executar via Google Antigravity (use apenas modelos locais ollama:*)."
+		_ = s.store.UpdateAutomationRunState(a.ID, runAt, "error", errMsg, "", "", nextAt)
+		ntfyFlag := a.NotifyNtfy
+		pushFlag := a.NotifyPush
+		s.notifier.Dispatch(ctx, AlertInput{
+			Source:   "cron",
+			Severity: "error",
+			Title:    fmt.Sprintf("Cron Bloqueado: %s", a.Name),
+			Message:  errMsg,
+			SendNtfy: &ntfyFlag,
+			SendPush: &pushFlag,
+		})
+		return
+	}
 	perm := a.PermissionMode
 	if perm == "" {
 		perm = "readonly"

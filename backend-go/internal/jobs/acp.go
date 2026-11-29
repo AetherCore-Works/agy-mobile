@@ -251,17 +251,26 @@ func (c *acpClient) closeAllPending() {
 }
 
 func (m *Manager) runAGYJobDispatch(ctx context.Context, jobID string, convID *string, prompt, selectedModel, permMode string) {
-	if ir, ok := m.runner.(runner.InteractiveRunner); ok && !strings.HasPrefix(strings.TrimSpace(prompt), "/usage") {
-		if m.runAGYACPJob(ctx, ir, jobID, convID, prompt, selectedModel, permMode) {
-			return
+	ir, ok := m.runner.(runner.InteractiveRunner)
+	if !ok {
+		currentConvID := ""
+		if convID != nil {
+			currentConvID = *convID
 		}
+		defer m.cleanupJob(jobID)
+		m.failJob(jobID, currentConvID, ctx, "Modo estrito ACP ativo: runner atual não suporta o protocolo oficial agy acp (modo headless -p desativado).")
+		return
 	}
-	m.runAGYJob(ctx, jobID, convID, prompt, selectedModel, permMode)
+	m.runAGYACPJob(ctx, ir, jobID, convID, prompt, selectedModel, permMode)
 }
 
-// runAGYACPJob executes the prompt via bidirectional `agy acp` JSON-RPC.
-// Returns false only if `agy acp` is unavailable before any prompt executes (allowing `-p` fallback).
+// runAGYACPJob executes the prompt strictly via bidirectional `agy acp` JSON-RPC (no headless `-p` fallback).
 func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner, jobID string, convID *string, prompt, selectedModel, permMode string) bool {
+	currentConvID := ""
+	if convID != nil {
+		currentConvID = *convID
+	}
+
 	args := []string{"agy", "acp"}
 	if permMode == "autonomous" {
 		args = append(args, "--dangerously-skip-permissions")
@@ -269,16 +278,13 @@ func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner,
 
 	cmd, stdin, stdout, stderr, err := ir.StartInteractiveAGYProcess(ctx, args)
 	if err != nil {
-		return false
+		defer m.cleanupJob(jobID)
+		m.failJob(jobID, currentConvID, ctx, fmt.Sprintf("Falha ao iniciar agy acp (modo estrito ACP, fallback -p desativado): %v", err))
+		return true
 	}
 
 	client := newACPClient(stdin)
 	beforeOutbox := m.snapshotOutbox(ctx)
-
-	currentConvID := ""
-	if convID != nil {
-		currentConvID = *convID
-	}
 
 	var stateMu sync.Mutex
 	var respBuilder strings.Builder
@@ -351,11 +357,8 @@ func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner,
 		}
 		<-readDone
 		_ = cmd.Wait()
-		if ctx.Err() == nil {
-			return false
-		}
 		defer m.cleanupJob(jobID)
-		m.failJob(jobID, currentConvID, ctx, initErr.Error())
+		m.failJob(jobID, currentConvID, ctx, fmt.Sprintf("Falha no handshake agy acp (modo estrito ACP, fallback -p desativado): %v", initErr))
 		return true
 	}
 
