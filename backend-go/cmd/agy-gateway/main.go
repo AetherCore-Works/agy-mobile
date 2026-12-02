@@ -39,7 +39,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const appVersion = "3.3.0-go"
+const appVersion = "1.0.0"
 
 var safeFilenameRe = regexp.MustCompile(`[^a-zA-Z0-9_.-]`)
 
