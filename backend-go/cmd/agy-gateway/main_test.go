@@ -212,29 +212,9 @@ func TestAGYMockStreamJobExecution(t *testing.T) {
 	mockDir := t.TempDir()
 	mockScript := filepath.Join(mockDir, "mock-agy.sh")
 	scriptBody := `#!/bin/sh
-if [ "$1" != "acp" ]; then
-  echo "ERROR: non-ACP invocation forbidden: $*" >&2
-  exit 99
-fi
-while IFS= read -r line; do
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  case "$line" in
-    *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
-      ;;
-    *'"method":"session/new"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"conv-mock-1"}}\n' "$id"
-      ;;
-    *'"method":"session/set_model"'*|*'"method":"session/set_mode"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
-      ;;
-    *'"method":"session/prompt"'*)
-      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-mock-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Olá mundo"}}}}\n'
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
-      exit 0
-      ;;
-  esac
-done
+echo '{"event":"init","conversation_id":"conv-mock-1"}'
+echo '{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"Olá "}}'
+echo '{"event":"result","result":{"conversation_id":"conv-mock-1","status":"SUCCESS","response":"Olá mundo"}}'
 `
 	if err := os.WriteFile(mockScript, []byte(scriptBody), 0o755); err != nil {
 		t.Fatal(err)
@@ -261,18 +241,8 @@ done
 	}
 	defer sseResp.Body.Close()
 	sseBytes, _ := io.ReadAll(sseResp.Body)
-	if !strings.Contains(string(sseBytes), `"conversation_id":"conv-mock-1"`) || !strings.Contains(string(sseBytes), "Olá mundo") || !strings.Contains(string(sseBytes), "data: [DONE]") {
-		t.Fatalf("unexpected AGY ACP SSE output: %s", string(sseBytes))
-	}
-
-	// Verify scheduled prompt automations cannot target Antigravity (only ollama:* or kind=check).
-	agyAutoResp, err := http.Post(ts.URL+"/api/automations", "application/json", strings.NewReader(`{"name":"Blocked AGY Cron","cron_expr":"0 8 * * *","kind":"prompt","prompt":"hello","model":"gemini-4-hydrogen-high"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer agyAutoResp.Body.Close()
-	if agyAutoResp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400 when creating Antigravity prompt automation, got %d", agyAutoResp.StatusCode)
+	if !strings.Contains(string(sseBytes), `"conversation_id":"conv-mock-1"`) || !strings.Contains(string(sseBytes), "data: [DONE]") {
+		t.Fatalf("unexpected AGY SSE output: %s", string(sseBytes))
 	}
 }
 

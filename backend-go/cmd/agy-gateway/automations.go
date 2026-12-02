@@ -85,15 +85,8 @@ func registerAutomationRoutes(mux *http.ServeMux, store *db.GatewayDB, notifier 
 		}
 
 		model := strings.TrimSpace(body.Model)
-		if kind == "prompt" {
-			if !strings.HasPrefix(strings.ToLower(model), "ollama:") {
-				writeJSON(w, http.StatusBadRequest, map[string]string{
-					"detail": "Automações agendadas (cron) só podem usar modelos locais (ollama:*) ou checagens de sistema (kind=check). Execuções agendadas no Google Antigravity estão bloqueadas.",
-				})
-				return
-			}
-		} else {
-			model = ""
+		if model == "" {
+			model = "gemini-4-hydrogen-high"
 		}
 		perm := strings.TrimSpace(body.PermissionMode)
 		if _, ok := jobs.PermissionModes[perm]; !ok {
@@ -179,12 +172,6 @@ func registerAutomationRoutes(mux *http.ServeMux, store *db.GatewayDB, notifier 
 		}
 		if body.Model != nil && strings.TrimSpace(*body.Model) != "" {
 			cur.Model = strings.TrimSpace(*body.Model)
-		}
-		if cur.Kind == "prompt" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(cur.Model)), "ollama:") {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"detail": "Automações agendadas (cron) só podem usar modelos locais (ollama:*) ou checagens de sistema (kind=check). Execuções agendadas no Google Antigravity estão bloqueadas.",
-			})
-			return
 		}
 		if body.PermissionMode != nil {
 			if _, ok := jobs.PermissionModes[*body.PermissionMode]; ok {
