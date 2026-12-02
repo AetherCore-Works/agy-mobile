@@ -1134,3 +1134,31 @@ func TestIsGatewayHealthyLocal(t *testing.T) {
 		t.Fatalf("expected isGatewayHealthyLocal(1) = false")
 	}
 }
+
+func TestJobRespondEndpointValidation(t *testing.T) {
+	mux, store, _ := newTestServerWithEnv(t, nil)
+
+	// Missing request_id -> 400
+	badRec := httptest.NewRecorder()
+	mux.ServeHTTP(badRec, httptest.NewRequest(http.MethodPost, "/api/jobs/job-x/respond", strings.NewReader(`{"action":"accept"}`)))
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when request_id missing, got %d %s", badRec.Code, badRec.Body.String())
+	}
+
+	// Non-existent job -> 404
+	notFoundRec := httptest.NewRecorder()
+	mux.ServeHTTP(notFoundRec, httptest.NewRequest(http.MethodPost, "/api/jobs/missing-job/respond", strings.NewReader(`{"request_id":"req-1","action":"accept"}`)))
+	if notFoundRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown job, got %d %s", notFoundRec.Code, notFoundRec.Body.String())
+	}
+
+	// Existing job without matching pending interaction -> 409
+	if _, err := store.CreateJob("job-existing-1", nil, "agy", "gemini-4-hydrogen-high", "copilot", "hi"); err != nil {
+		t.Fatal(err)
+	}
+	conflictRec := httptest.NewRecorder()
+	mux.ServeHTTP(conflictRec, httptest.NewRequest(http.MethodPost, "/api/jobs/job-existing-1/respond", strings.NewReader(`{"request_id":"req-1","action":"accept"}`)))
+	if conflictRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for expired/unknown interaction, got %d %s", conflictRec.Code, conflictRec.Body.String())
+	}
+}

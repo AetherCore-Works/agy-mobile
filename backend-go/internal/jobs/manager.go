@@ -65,21 +65,23 @@ type Manager struct {
 
 	OnJobFinish func(JobFinishNotice)
 
-	mu        sync.Mutex
-	cancels   map[string]context.CancelFunc
-	notifiers map[string]chan struct{}
-	meta      map[string]jobRunMeta
+	mu           sync.Mutex
+	cancels      map[string]context.CancelFunc
+	notifiers    map[string]chan struct{}
+	meta         map[string]jobRunMeta
+	interactions map[string]map[string]chan RespondRequest
 }
 
 // NewManager creates a Manager wired to config, SQLite store, and execution runner.
 func NewManager(cfg config.GatewaySettings, store *db.GatewayDB, r runner.Runner) *Manager {
 	return &Manager{
-		cfg:       cfg,
-		store:     store,
-		runner:    r,
-		cancels:   map[string]context.CancelFunc{},
-		notifiers: map[string]chan struct{}{},
-		meta:      map[string]jobRunMeta{},
+		cfg:          cfg,
+		store:        store,
+		runner:       r,
+		cancels:      map[string]context.CancelFunc{},
+		notifiers:    map[string]chan struct{}{},
+		meta:         map[string]jobRunMeta{},
+		interactions: map[string]map[string]chan RespondRequest{},
 	}
 }
 
@@ -406,7 +408,7 @@ func (m *Manager) StartJob(ctx context.Context, req CreateRequest) (map[string]a
 	} else if m.cfg.Mode == "ide-bridge" {
 		go m.runIDEBridgeJob(jobCtx, jobID, convID, agentPrompt, selectedModel, permMode)
 	} else {
-		go m.runAGYJob(jobCtx, jobID, convID, agentPrompt, selectedModel, permMode)
+		go m.runAGYJobDispatch(jobCtx, jobID, convID, agentPrompt, selectedModel, permMode)
 	}
 
 	return map[string]any{
@@ -437,6 +439,7 @@ func (m *Manager) cleanupJob(jobID string) {
 		delete(m.cancels, jobID)
 	}
 	delete(m.meta, jobID)
+	delete(m.interactions, jobID)
 	m.mu.Unlock()
 	m.broadcast(jobID)
 }

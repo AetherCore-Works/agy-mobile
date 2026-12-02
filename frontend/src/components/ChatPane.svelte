@@ -4,6 +4,7 @@
   import { cubicOut } from "svelte/easing";
   import Icon from "./Icon.svelte";
   import AiSpinner from "./AiSpinner.svelte";
+  import InteractiveQuestionCard from "./InteractiveQuestionCard.svelte";
   import OutboxInlinePreview from "./OutboxInlinePreview.svelte";
   import type { PreviewTarget } from "./OutboxPreviewModal.svelte";
   import { Button } from "../lib/components/ui/button/index.js";
@@ -18,14 +19,17 @@
     fetchConversation,
     fetchFeatures,
     fetchWatchdog,
+    respondToJob,
     submitFeedback,
     transcribeAudio,
     uploadFile,
+    type ApprovalNeededState,
     type ChatMessage,
     type EvolutionProposal,
     type ModelInfo,
     type OutboxFile,
     type PermissionMode,
+    type QuestionNeededState,
     type SlashCommandItem,
   } from "../lib/api";
   import {
@@ -185,7 +189,10 @@
   let mediaStream: MediaStream | null = null;
   let mediaChunks: BlobPart[] = [];
   let slashMenuOpen = $state(false);
-  let approvalNeeded = $state<{ tool: string; command: string } | null>(null);
+  let approvalNeeded = $state<ApprovalNeededState | null>(null);
+  let questionNeeded = $state<QuestionNeededState | null>(null);
+  let interactionSubmitting = $state(false);
+  let interactionError = $state("");
 
   let paneEl: HTMLElement | undefined = $state();
   let chatContainer: HTMLElement | undefined = $state();
@@ -330,7 +337,61 @@
     liveStatus = "";
     jobProgress = 0;
     approvalNeeded = null;
+    questionNeeded = null;
+    interactionSubmitting = false;
+    interactionError = "";
     isGenerating = false;
+  }
+
+  async function submitJobReply(
+    payload: Parameters<typeof respondToJob>[1],
+    nextStatus: string,
+  ) {
+    if (!activeJobId || interactionSubmitting) return;
+    interactionSubmitting = true;
+    interactionError = "";
+    try {
+      await respondToJob(activeJobId, payload);
+      liveStatus = nextStatus;
+    } catch (err: any) {
+      interactionError = err?.message || "Falha ao enviar resposta";
+    } finally {
+      interactionSubmitting = false;
+    }
+  }
+
+  async function handleSubmitQuestion(content: Record<string, string | string[]>) {
+    if (!questionNeeded) return;
+    await submitJobReply(
+      {
+        request_id: questionNeeded.request_id,
+        action: "accept",
+        content,
+      },
+      "Respostas enviadas, continuando...",
+    );
+  }
+
+  async function handleSkipQuestion() {
+    if (!questionNeeded) return;
+    await submitJobReply(
+      {
+        request_id: questionNeeded.request_id,
+        action: "decline",
+      },
+      "Pergunta pulada, continuando...",
+    );
+  }
+
+  async function handleRespondApproval(optionId: string) {
+    if (!approvalNeeded?.request_id) return;
+    await submitJobReply(
+      {
+        request_id: approvalNeeded.request_id,
+        option_id: optionId,
+      },
+      "Decisão enviada, continuando...",
+    );
   }
 
   async function handleCancelActiveJob() {
@@ -464,15 +525,46 @@
                   ? `Executando: ${tName}${preview}`
                   : `Concluído: ${tName}`;
               scrollToBottom();
+            } else if (ev.type === "question_needed") {
+              questionNeeded = {
+                request_id: String(ev.request_id || ""),
+                message: String(ev.message || "Pergunta interativa do AGY"),
+                questions: Array.isArray(ev.questions) ? ev.questions : [],
+              };
+              interactionError = "";
+              interactionSubmitting = false;
+              setProgressFloor(68);
+              liveStatus = "Aguardando suas respostas...";
+              scrollToBottom();
+            } else if (ev.type === "question_resolved") {
+              if (!ev.request_id || questionNeeded?.request_id === ev.request_id) {
+                questionNeeded = null;
+                interactionSubmitting = false;
+                interactionError = "";
+                liveStatus = "Continuando execução...";
+              }
             } else if (ev.type === "approval_needed") {
               approvalNeeded = {
+                request_id: ev.request_id ? String(ev.request_id) : undefined,
                 tool: ev.tool || "permissão",
                 command: ev.command || "",
+                options: Array.isArray(ev.options) ? ev.options : undefined,
               };
+              interactionError = "";
+              interactionSubmitting = false;
               setProgressFloor(68);
               liveStatus = "Aguardando aprovação humana (HITL)...";
               scrollToBottom();
+            } else if (ev.type === "approval_resolved") {
+              if (!ev.request_id || approvalNeeded?.request_id === ev.request_id) {
+                approvalNeeded = null;
+                interactionSubmitting = false;
+                interactionError = "";
+                liveStatus = "Continuando execução...";
+              }
             } else if (ev.type === "done") {
+              questionNeeded = null;
+              approvalNeeded = null;
               jobFinished = true;
               jobProgress = 100;
               liveStatus = "Concluído";
@@ -509,6 +601,8 @@
                 messages = messages;
               }
             } else if (ev.type === "error") {
+              questionNeeded = null;
+              approvalNeeded = null;
               jobFinished = true;
               const errText = String(ev.error || "");
               if (
@@ -1876,6 +1970,17 @@
         </div>
       {/if}
 
+      <!-- Interactive Question Form (ACP Elicitation) -->
+      {#if questionNeeded}
+        <InteractiveQuestionCard
+          question={questionNeeded}
+          submitting={interactionSubmitting}
+          errorText={interactionError}
+          onSubmit={handleSubmitQuestion}
+          onSkip={handleSkipQuestion}
+        />
+      {/if}
+
       <!-- Interactive HITL Approval Card -->
       {#if approvalNeeded}
         <div transition:fly={{ y: 12, duration: 180, easing: cubicOut }}>
@@ -1883,42 +1988,65 @@
             <div
               class="flex items-center justify-between gap-2 text-xs font-semibold text-amber-500"
             >
-              <div class="flex items-center gap-1.5">
-                <Icon name="shield" size={15} />
-                <span>Aprovação HITL Necessária ({approvalNeeded.tool})</span>
+              <div class="flex items-center gap-1.5 min-w-0">
+                <Icon name="shield" size={15} class="shrink-0" />
+                <span class="truncate">Aprovação HITL Necessária ({approvalNeeded.tool})</span>
               </div>
-              <Badge variant="amber" size="xs">HITL</Badge>
+              <Badge variant="amber" size="xs" class="shrink-0">HITL</Badge>
             </div>
             {#if approvalNeeded.command}
               <pre
                 class="bg-muted border border-border rounded-xl p-2.5 text-[11px] font-mono text-foreground overflow-x-auto">{approvalNeeded.command}</pre>
             {/if}
-            <div class="flex items-center gap-2">
-              {#if features.terminal}
+            {#if interactionError}
+              <p class="text-[11px] text-destructive">{interactionError}</p>
+            {/if}
+            {#if approvalNeeded.request_id && approvalNeeded.options && approvalNeeded.options.length > 0}
+              <div class="flex flex-wrap items-center gap-2">
+                {#each approvalNeeded.options as opt (opt.option_id)}
+                  {@const isReject = opt.kind.includes("reject") || opt.option_id === "deny"}
+                  <Button
+                    variant={isReject ? "destructive" : "default"}
+                    size="sm"
+                    disabled={interactionSubmitting}
+                    onclick={() => handleRespondApproval(opt.option_id)}
+                    class={isReject
+                      ? ""
+                      : "flex-1 bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500"}
+                  >
+                    <Icon name={isReject ? "close" : "check"} size={14} />
+                    <span>{opt.name}</span>
+                  </Button>
+                {/each}
+              </div>
+            {:else}
+              <div class="flex items-center gap-2">
+                {#if features.terminal}
+                  <Button
+                    size="sm"
+                    onclick={async () => {
+                      if (approvalNeeded?.command) {
+                        await navigator.clipboard
+                          .writeText(approvalNeeded.command)
+                          .catch(() => {});
+                      }
+                      onOpenTerminal();
+                    }}
+                    class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500"
+                  >
+                    <Icon name="terminal" size={14} />
+                    <span>Copiar & Abrir Terminal</span>
+                  </Button>
+                {/if}
                 <Button
+                  variant="destructive"
                   size="sm"
-                  onclick={async () => {
-                    if (approvalNeeded?.command) {
-                      await navigator.clipboard
-                        .writeText(approvalNeeded.command)
-                        .catch(() => {});
-                    }
-                    onOpenTerminal();
-                  }}
-                  class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500"
+                  onclick={handleCancelActiveJob}
                 >
-                  <Icon name="terminal" size={14} />
-                  <span>Copiar & Abrir Terminal</span>
+                  Rejeitar
                 </Button>
-              {/if}
-              <Button
-                variant="destructive"
-                size="sm"
-                onclick={handleCancelActiveJob}
-              >
-                Rejeitar
-              </Button>
-            </div>
+              </div>
+            {/if}
           </Card>
         </div>
       {/if}
