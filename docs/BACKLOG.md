@@ -16,14 +16,14 @@ Itens planejados para os próximos ciclos de refinamento:
 ## 3. Plano de Evolução — AGY Gateway (Lado Servidor / Backend & PWA)
 Responsabilidades do núcleo Go (`agy-gateway`), banco SQLite, Scheduler e integrações de infraestrutura:
 
-- [ ] **Ponte Telegram no `botbridge` (`POST /api/bot/telegram/webhook`):**
-  - Allowlist por `chat_id` / `user_id`, envio com chunking (limite de 4096 chars) e formatação segura.
-- [ ] **Push de Automações no `Notifier.Dispatch`:**
-  - Adicionar flags `notify_telegram` e `notify_discord` nas automações (`automations.go` / `notifier.go`) para entregar resultados de crons e alertas de watchers diretamente nos bots.
-- [ ] **Mapeamento de Sessão por Chat/Tópico no SQLite:**
-  - Persistir vínculo `platform:chat_id` -> `conversation_id` (com suporte a reset `/new`), mantendo contexto contínuo entre mensagens do bot e a PWA.
-- [ ] **Entrega de Arquivos do Outbox via Bot:**
-  - Expor metadados/links de `outbox_files` na resposta do `botbridge` para que o bot envie imagens, PDFs e arquivos gerados diretamente no chat.
+- [x] **Ponte Telegram no `botbridge` (`POST /api/bot/telegram/webhook` e polling):**
+  - Allowlist por `chat_id` / `user_id`, envio com chunking (limite de 4096 chars) e formatação segura (`internal/botbridge/telegram.go`).
+- [x] **Push de Automações no `Notifier.Dispatch`:**
+  - Flags de notificação e entrega outbound unificada (`AEGYS_NOTIFY_URL` -> `/api/v1/notify`) integradas ao Aegys Bot (`#AGYGATEWAY-17`).
+- [x] **Mapeamento de Sessão por Chat/Tópico no SQLite:**
+  - Tabela `bot_sessions` persistindo vínculo `platform:chat_id` -> `conversation_id` (com reset `/new`, `/status`, `/wol`, `/outbox`).
+- [x] **Entrega de Arquivos do Outbox via Bot:**
+  - Envio de fotos, PDFs e arquivos gerados diretamente no Telegram (`sendPhoto`/`sendDocument`) + transcrição de voz via Whisper.
 - [ ] **Cron "Morning Briefing":**
   - Task agendada no `Scheduler` consolidando status do host, alertas de containers Docker e pendências.
 - [ ] **Conector IoT (Home Assistant REST Proxy / Webhook):**
@@ -41,8 +41,8 @@ Itens aprovados para planejamento e execução em ciclos futuros:
 
 - [x] **Login SSH por Chave no `agy-ttyd`:**
   - Montar `./ssh:/root/.ssh:ro` (com chave dedicada opcional) no serviço `agy-ttyd` do `compose.yaml` e suporte a flag `TTYD_AUTO_AUTH=true|false` (`scripts/ttyd-entrypoint.sh`) para abrir o shell remoto sem pedir senha no celular a cada sessão.
-- [ ] **Seletor Multi-Host no Topo, Terminal e Cockpit (`CachyCore` ↔ `Dell G15` ↔ `RPi`):**
-  - Permitir alternar o nó alvo do homelab diretamente pela PWA para abrir sessões SSH e inspecionar telemetria/containers em múltiplos hosts.
+- [x] **Seletor Multi-Host no Topo (`host_profiles` + `HostManagerModal`):**
+  - Alternância dinâmica entre nós (`CachyCore` ↔ `Dell G15` ↔ `RPi` ↔ Windows) via `/api/hosts/{id}/activate` na barra superior da PWA. *(Pendente apenas integrar o seletor também ao `TerminalModal` / Cockpit).*
 - [x] **Code Splitting / Lazy-Loading do `@xterm/xterm` e Modais:**
   - Carregar `TerminalModal` (e o motor `xterm.js`), `EvolutionModal`, `AutomationsModal`, `OutboxModal`, `OutboxPreviewModal`, `SlashCommandsModal`, `ShareModal` e `HostManagerModal` sob demanda via `import()`, mais `manualChunks` (`xterm`, `markdown`, `ui-vendor`) no `vite.config.ts`.
 - [x] **Timeline Visual de Tool Calls & Diffs no Chat:**

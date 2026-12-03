@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://github.com/AetherCore-Works/agy-mobile/releases/latest"><strong>Download v1.0.0 Binaries</strong></a> ·
   <a href="docs/INSTALL.md">Installation Guide</a> ·
-  <a href="#architecture">Architecture</a> ·
+  <a href="docs/ARCHITECTURE.md">Architecture</a> ·
   <a href="#antigravity-tos-compliance">ToS Compliance</a>
 </p>
 
@@ -79,6 +79,8 @@ flowchart LR
     GW -.->|UDP 9 Broadcast| WoL
     WoL -.->|Wake Packet| Desktop
 ```
+
+> For the full technical specification (SQLite schema, Go package map, WebAuthn security model, and Core vs. Optional feature matrix), see **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
 ---
 
