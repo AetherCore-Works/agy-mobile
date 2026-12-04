@@ -1162,3 +1162,60 @@ func TestJobRespondEndpointValidation(t *testing.T) {
 		t.Fatalf("expected 409 for expired/unknown interaction, got %d %s", conflictRec.Code, conflictRec.Body.String())
 	}
 }
+
+func TestUsageForkAndCompactEndpoints(t *testing.T) {
+	mockDir := t.TempDir()
+	mockScript := filepath.Join(mockDir, "mock-agy.sh")
+	scriptBody := `#!/bin/sh
+if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
+  echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","name":"Five Hour Limit","window":"5h","remaining_fraction":0.75}]}]}}}'
+  exit 0
+fi
+if [ "$1" = "conversations" ] && [ "$2" = "compact" ]; then
+  echo "Compacted $4"
+  exit 0
+fi
+exit 1
+`
+	if err := os.WriteFile(mockScript, []byte(scriptBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mux, _, _ := newTestServerWithEnv(t, map[string]string{
+		"AGY_BIN": mockScript,
+	})
+
+	usageRec := httptest.NewRecorder()
+	mux.ServeHTTP(usageRec, httptest.NewRequest(http.MethodGet, "/api/usage", nil))
+	if usageRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/usage status=%d body=%s", usageRec.Code, usageRec.Body.String())
+	}
+	var usageBody runner.UsageReport
+	if err := json.Unmarshal(usageRec.Body.Bytes(), &usageBody); err != nil {
+		t.Fatal(err)
+	}
+	if !usageBody.Available || len(usageBody.Groups) != 1 || usageBody.Groups[0].Buckets[0].RemainingPercent != 75 {
+		t.Fatalf("unexpected usage response: %+v", usageBody)
+	}
+
+	// local-* conversations cannot be forked or compacted via AGY CLI
+	forkLocalRec := httptest.NewRecorder()
+	mux.ServeHTTP(forkLocalRec, httptest.NewRequest(http.MethodPost, "/api/conversations/local-abc123/fork", strings.NewReader(`{}`)))
+	if forkLocalRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for local fork, got %d", forkLocalRec.Code)
+	}
+
+	compactLocalRec := httptest.NewRecorder()
+	mux.ServeHTTP(compactLocalRec, httptest.NewRequest(http.MethodPost, "/api/conversations/local-abc123/compact", nil))
+	if compactLocalRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for local compact, got %d", compactLocalRec.Code)
+	}
+
+	compactRec := httptest.NewRecorder()
+	mux.ServeHTTP(compactRec, httptest.NewRequest(http.MethodPost, "/api/conversations/conv-abc-123/compact", nil))
+	if compactRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for AGY compact, got %d %s", compactRec.Code, compactRec.Body.String())
+	}
+	if !strings.Contains(compactRec.Body.String(), "Compacted conv-abc-123") {
+		t.Fatalf("unexpected compact output: %s", compactRec.Body.String())
+	}
+}

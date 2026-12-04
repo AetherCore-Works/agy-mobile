@@ -619,6 +619,10 @@ func buildAppMuxWithAuth(
 		agyModelsMu        sync.Mutex
 		cachedAGYModels    []runner.ModelInfo
 		cachedAGYModelsExp time.Time
+
+		usageMu        sync.Mutex
+		cachedUsage    *runner.UsageReport
+		cachedUsageExp time.Time
 	)
 
 	mux.HandleFunc("POST /api/hosts/{id}/activate", func(w http.ResponseWriter, req *http.Request) {
@@ -645,6 +649,11 @@ func buildAppMuxWithAuth(
 		cachedAGYModelsExp = time.Time{}
 		agyModelsMu.Unlock()
 
+		usageMu.Lock()
+		cachedUsage = nil
+		cachedUsageExp = time.Time{}
+		usageMu.Unlock()
+
 		hosts, _ := store.ListHostProfiles()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":             true,
@@ -653,6 +662,46 @@ func buildAppMuxWithAuth(
 			"host_name":      r.HostName(req.Context()),
 			"hosts":          hosts,
 		})
+	})
+
+	mux.HandleFunc("GET /api/usage", func(w http.ResponseWriter, req *http.Request) {
+		forceRefresh := req.URL.Query().Get("refresh") == "1" || req.URL.Query().Get("refresh") == "true"
+		if !forceRefresh {
+			usageMu.Lock()
+			rep := cachedUsage
+			exp := cachedUsageExp
+			usageMu.Unlock()
+			if rep != nil && time.Now().Before(exp) {
+				writeJSON(w, http.StatusOK, rep)
+				return
+			}
+		}
+
+		if !r.CheckOnline(req.Context(), 1500*time.Millisecond) {
+			writeJSON(w, http.StatusOK, &runner.UsageReport{
+				Available: false,
+				FetchedAt: time.Now().UTC().Format(time.RFC3339),
+				Error:     fmt.Sprintf("Host (%s) está inacessível.", cfg.TargetHost),
+			})
+			return
+		}
+
+		rep, err := r.GetAGYUsage(req.Context())
+		if err != nil {
+			writeJSON(w, http.StatusOK, &runner.UsageReport{
+				Available: false,
+				FetchedAt: time.Now().UTC().Format(time.RFC3339),
+				Error:     err.Error(),
+			})
+			return
+		}
+		if rep != nil && rep.Available {
+			usageMu.Lock()
+			cachedUsage = rep
+			cachedUsageExp = time.Now().Add(30 * time.Second)
+			usageMu.Unlock()
+		}
+		writeJSON(w, http.StatusOK, rep)
 	})
 
 	mux.HandleFunc("GET /api/models", func(w http.ResponseWriter, req *http.Request) {
@@ -779,7 +828,16 @@ func buildAppMuxWithAuth(
 
 		merged := []runner.ConversationSummary{}
 		if r.CheckOnline(req.Context(), 1500*time.Millisecond) {
-			agyConvs, _ := r.ListAGYConversations(req.Context(), 100)
+			source := strings.ToLower(strings.TrimSpace(req.URL.Query().Get("source")))
+			var agyConvs []runner.ConversationSummary
+			if source == "acp" {
+				agyConvs, _ = mgr.ListAGYSessionsACP(req.Context())
+			} else {
+				agyConvs, _ = r.ListAGYConversations(req.Context(), 100)
+				if len(agyConvs) == 0 && engineFilter != "ollama" && os.Getenv("AGY_BRAIN_DIR") == "" {
+					agyConvs, _ = mgr.ListAGYSessionsACP(req.Context())
+				}
+			}
 			for _, c := range agyConvs {
 				c.Engine = "agy"
 				merged = append(merged, c)
@@ -1002,13 +1060,75 @@ func buildAppMuxWithAuth(
 		})
 	})
 
+	mux.HandleFunc("POST /api/conversations/{conv_id}/fork", func(w http.ResponseWriter, req *http.Request) {
+		convID := strings.TrimSpace(req.PathValue("conv_id"))
+		if convID == "" || convID == "." || convID == ".." || strings.ContainsAny(convID, `/\`) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "ID de conversa inválido"})
+			return
+		}
+		if strings.HasPrefix(convID, "local-") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "Fork disponível apenas para sessões AGY ACP"})
+			return
+		}
+		var body struct {
+			AdditionalDirs []string `json:"additional_dirs"`
+		}
+		if req.Body != nil {
+			_ = json.NewDecoder(req.Body).Decode(&body)
+		}
+		if !r.CheckOnline(req.Context(), 1500*time.Millisecond) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"detail": fmt.Sprintf("Host (%s) está inacessível.", cfg.TargetHost),
+			})
+			return
+		}
+		newID, err := mgr.ForkAGYConversation(req.Context(), convID, body.AdditionalDirs)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                     true,
+			"conversation_id":        newID,
+			"source_conversation_id": convID,
+		})
+	})
+
+	mux.HandleFunc("POST /api/conversations/{conv_id}/compact", func(w http.ResponseWriter, req *http.Request) {
+		convID := strings.TrimSpace(req.PathValue("conv_id"))
+		if convID == "" || convID == "." || convID == ".." || strings.ContainsAny(convID, `/\`) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "ID de conversa inválido"})
+			return
+		}
+		if strings.HasPrefix(convID, "local-") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "Compactação CLI disponível apenas para sessões AGY"})
+			return
+		}
+		if !r.CheckOnline(req.Context(), 1500*time.Millisecond) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"detail": fmt.Sprintf("Host (%s) está inacessível.", cfg.TargetHost),
+			})
+			return
+		}
+		out, err := r.CompactAGYConversation(req.Context(), convID)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":              true,
+			"conversation_id": convID,
+			"output":          out,
+		})
+	})
+
 	mux.HandleFunc("POST /api/jobs", func(w http.ResponseWriter, req *http.Request) {
 		var body jobs.CreateRequest
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "JSON inválido"})
 			return
 		}
-		if strings.TrimSpace(body.Prompt) == "" {
+		if strings.TrimSpace(body.Prompt) == "" && len(body.AttachedFiles) == 0 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "Prompt não pode ser vazio"})
 			return
 		}

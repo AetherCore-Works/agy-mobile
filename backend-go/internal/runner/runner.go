@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -108,6 +109,34 @@ type HostTarget struct {
 	OSHint string
 }
 
+// UsageBucket mirrors a quota window inside `agy usage --json`.
+type UsageBucket struct {
+	ID                string  `json:"id"`
+	Name              string  `json:"name"`
+	Description       string  `json:"description,omitempty"`
+	Window            string  `json:"window"`
+	RemainingFraction float64 `json:"remaining_fraction"`
+	RemainingPercent  int     `json:"remaining_percent"`
+	ResetTime         string  `json:"reset_time,omitempty"`
+}
+
+// UsageGroup groups quota buckets by model family in `agy usage --json`.
+type UsageGroup struct {
+	Name        string        `json:"name"`
+	Description string        `json:"description,omitempty"`
+	Buckets     []UsageBucket `json:"buckets"`
+}
+
+// UsageReport holds the normalized result of `agy usage --json`.
+type UsageReport struct {
+	Available   bool         `json:"available"`
+	FetchedAt   string       `json:"fetched_at"`
+	Description string       `json:"description,omitempty"`
+	Groups      []UsageGroup `json:"groups"`
+	RawText     string       `json:"raw_text,omitempty"`
+	Error       string       `json:"error,omitempty"`
+}
+
 // Runner abstracts local (standalone) vs SSH (gateway) execution.
 type Runner interface {
 	CheckOnline(ctx context.Context, timeout time.Duration) bool
@@ -122,6 +151,8 @@ type Runner interface {
 	ListAGYConversations(ctx context.Context, limit int) ([]ConversationSummary, error)
 	GetAGYConversation(ctx context.Context, convID string) (*ConversationDetail, error)
 	DeleteAGYConversation(ctx context.Context, convID string) (bool, error)
+	GetAGYUsage(ctx context.Context) (*UsageReport, error)
+	CompactAGYConversation(ctx context.Context, convID string) (string, error)
 	SaveToInbox(ctx context.Context, localTmpPath, cleanName string) (string, error)
 	ListOutbox(ctx context.Context) ([]OutboxFile, error)
 	OpenOutboxFile(ctx context.Context, filename string) (io.ReadCloser, func() error, error)
@@ -406,6 +437,138 @@ func (r *LocalRunner) ListAGYModels(ctx context.Context) []ModelInfo {
 		return nil
 	}
 	return ParseAGYModelsOutput(string(out))
+}
+
+// ParseAGYUsageJSON parses `agy usage --json` output into a normalized UsageReport.
+func ParseAGYUsageJSON(raw []byte) (*UsageReport, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		err := fmt.Errorf("empty usage output")
+		return &UsageReport{Available: false, FetchedAt: now, Error: err.Error()}, err
+	}
+	var payload struct {
+		Status   string `json:"status"`
+		Response string `json:"response"`
+		Error    string `json:"error"`
+		Command  struct {
+			Name string `json:"name"`
+			Data struct {
+				Description string `json:"description"`
+				Groups      []struct {
+					Name        string `json:"name"`
+					Description string `json:"description"`
+					Buckets     []struct {
+						ID                string  `json:"id"`
+						Name              string  `json:"name"`
+						Description       string  `json:"description"`
+						Window            string  `json:"window"`
+						RemainingFraction float64 `json:"remaining_fraction"`
+						ResetTime         string  `json:"reset_time"`
+					} `json:"buckets"`
+				} `json:"groups"`
+			} `json:"data"`
+		} `json:"command"`
+	}
+	if err := json.Unmarshal(trimmed, &payload); err != nil {
+		return &UsageReport{
+			Available: false,
+			FetchedAt: now,
+			RawText:   strings.TrimSpace(string(trimmed)),
+			Error:     "Resposta de cota inválida do AGY CLI",
+		}, err
+	}
+	if len(payload.Command.Data.Groups) == 0 {
+		msg := strings.TrimSpace(payload.Error)
+		if msg == "" {
+			msg = "Dados de cota indisponíveis (verifique versão do agy CLI >= 1.5.22)"
+		}
+		err := fmt.Errorf("%s", msg)
+		return &UsageReport{
+			Available: false,
+			FetchedAt: now,
+			RawText:   strings.TrimSpace(payload.Response),
+			Error:     msg,
+		}, err
+	}
+
+	groups := make([]UsageGroup, 0, len(payload.Command.Data.Groups))
+	for _, g := range payload.Command.Data.Groups {
+		buckets := make([]UsageBucket, 0, len(g.Buckets))
+		for _, b := range g.Buckets {
+			pct := int(math.Round(b.RemainingFraction * 100))
+			if pct < 0 {
+				pct = 0
+			} else if pct > 100 {
+				pct = 100
+			}
+			buckets = append(buckets, UsageBucket{
+				ID:                b.ID,
+				Name:              b.Name,
+				Description:       b.Description,
+				Window:            b.Window,
+				RemainingFraction: b.RemainingFraction,
+				RemainingPercent:  pct,
+				ResetTime:         b.ResetTime,
+			})
+		}
+		groups = append(groups, UsageGroup{
+			Name:        g.Name,
+			Description: g.Description,
+			Buckets:     buckets,
+		})
+	}
+	return &UsageReport{
+		Available:   true,
+		FetchedAt:   now,
+		Description: payload.Command.Data.Description,
+		Groups:      groups,
+		RawText:     strings.TrimSpace(payload.Response),
+	}, nil
+}
+
+func (r *LocalRunner) GetAGYUsage(ctx context.Context) (*UsageReport, error) {
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, ResolveAGYBinary(), "usage", "--json")
+	configureOSProcess(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		msg := err.Error()
+		if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
+			msg = strings.TrimSpace(string(ee.Stderr))
+		}
+		return &UsageReport{
+			Available: false,
+			FetchedAt: time.Now().UTC().Format(time.RFC3339),
+			Error:     msg,
+		}, nil
+	}
+	rep, _ := ParseAGYUsageJSON(out)
+	return rep, nil
+}
+
+func (r *LocalRunner) CompactAGYConversation(ctx context.Context, convID string) (string, error) {
+	clean, err := validateConversationID(convID)
+	if err != nil {
+		return "", err
+	}
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, ResolveAGYBinary(), "conversations", "compact", "--yes", clean)
+	configureOSProcess(cmd)
+	out, err := cmd.CombinedOutput()
+	trimmed := strings.TrimSpace(string(out))
+	if err != nil {
+		if trimmed != "" {
+			return "", fmt.Errorf("%s (%v)", trimmed, err)
+		}
+		return "", err
+	}
+	if trimmed == "" {
+		return "Sessão compactada com sucesso.", nil
+	}
+	return trimmed, nil
 }
 
 func (r *LocalRunner) ListOllamaModels(ctx context.Context) []ModelInfo {
@@ -1153,4 +1316,68 @@ func (r *SSHRunner) DeleteAGYConversation(ctx context.Context, convID string) (b
 		return false, err
 	}
 	return strings.TrimSpace(out) == "1", nil
+}
+
+func (r *SSHRunner) runAGYArgs(ctx context.Context, timeout time.Duration, agyArgs ...string) ([]byte, []byte, error) {
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	t := r.resolveTarget(cctx)
+	var remoteCmd string
+	if t.osName == "windows" {
+		psArgs := make([]string, 0, len(agyArgs)+1)
+		psArgs = append(psArgs, winPowerShellQuote(t.agyBin))
+		for _, a := range agyArgs {
+			psArgs = append(psArgs, winPowerShellQuote(a))
+		}
+		remoteCmd = "powershell -NoProfile -Command \"& " + strings.Join(psArgs, " ") + "\""
+	} else {
+		quoted := make([]string, 0, len(agyArgs)+1)
+		quoted = append(quoted, shellQuote(t.agyBin))
+		for _, a := range agyArgs {
+			quoted = append(quoted, shellQuote(a))
+		}
+		remoteCmd = strings.Join(quoted, " ")
+	}
+	args := append(r.sshBaseArgsFor(t, int(timeout.Seconds())), remoteCmd)
+	cmd := exec.CommandContext(cctx, args[0], args[1:]...)
+	var stderrBuf bytes.Buffer
+	cmd.Stderr = &stderrBuf
+	out, err := cmd.Output()
+	return out, stderrBuf.Bytes(), err
+}
+
+func (r *SSHRunner) GetAGYUsage(ctx context.Context) (*UsageReport, error) {
+	out, stderrBytes, err := r.runAGYArgs(ctx, 15*time.Second, "usage", "--json")
+	if err != nil {
+		msg := strings.TrimSpace(string(stderrBytes))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return &UsageReport{
+			Available: false,
+			FetchedAt: time.Now().UTC().Format(time.RFC3339),
+			Error:     msg,
+		}, nil
+	}
+	rep, _ := ParseAGYUsageJSON(out)
+	return rep, nil
+}
+
+func (r *SSHRunner) CompactAGYConversation(ctx context.Context, convID string) (string, error) {
+	clean, err := validateConversationID(convID)
+	if err != nil {
+		return "", err
+	}
+	out, stderrBytes, err := r.runAGYArgs(ctx, 30*time.Second, "conversations", "compact", "--yes", clean)
+	combined := strings.TrimSpace(strings.TrimSpace(string(out)) + "\n" + strings.TrimSpace(string(stderrBytes)))
+	if err != nil {
+		if combined != "" {
+			return "", fmt.Errorf("%s (%v)", combined, err)
+		}
+		return "", err
+	}
+	if combined == "" {
+		return "Sessão compactada com sucesso.", nil
+	}
+	return combined, nil
 }

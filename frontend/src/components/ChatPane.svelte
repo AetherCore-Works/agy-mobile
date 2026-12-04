@@ -5,6 +5,7 @@
   import Icon from "./Icon.svelte";
   import AiSpinner from "./AiSpinner.svelte";
   import InteractiveQuestionCard from "./InteractiveQuestionCard.svelte";
+  import DiffPreview from "./DiffPreview.svelte";
   import OutboxInlinePreview from "./OutboxInlinePreview.svelte";
   import type { PreviewTarget } from "./OutboxPreviewModal.svelte";
   import { Button } from "../lib/components/ui/button/index.js";
@@ -15,10 +16,13 @@
   import GridPattern from "../lib/components/magic/GridPattern.svelte";
   import {
     cancelJob,
+    compactConversation,
     createJob,
     fetchConversation,
     fetchFeatures,
     fetchWatchdog,
+    forkConversation,
+    getAGYUsage,
     respondToJob,
     submitFeedback,
     transcribeAudio,
@@ -53,6 +57,7 @@
     features,
     defaultModel,
     defaultPermission,
+    defaultEffort = "",
     slashCommands = [],
     outboxFiles = [],
     outboxLoaded = false,
@@ -66,6 +71,8 @@
     onRejectProposal,
     onOutboxRefresh,
     onOpenMediaPreview,
+    onConversationForked,
+    onOpenUsage,
     onFocus,
     onMetaChange,
     onGeneratingChange,
@@ -82,6 +89,7 @@
     features: Record<string, any>;
     defaultModel: string;
     defaultPermission: PermissionMode;
+    defaultEffort?: string;
     slashCommands?: SlashCommandItem[];
     outboxFiles?: OutboxFile[];
     outboxLoaded?: boolean;
@@ -99,6 +107,8 @@
     onRejectProposal?: (id: string) => Promise<void>;
     onOutboxRefresh?: () => Promise<void> | void;
     onOpenMediaPreview?: (target: PreviewTarget) => void;
+    onConversationForked?: (newConvId: string, sourceTitle: string) => void;
+    onOpenUsage?: () => void;
     onFocus: () => void;
     onMetaChange?: (
       tabId: string,
@@ -115,8 +125,15 @@
 
   let selectedModel = $state(untrack(() => defaultModel));
   let permissionMode = $state<PermissionMode>(untrack(() => defaultPermission));
+  let effort = $state(untrack(() => defaultEffort));
+  let sandboxMode = $state(false);
+  let additionalDirs = $state<string[]>([]);
+  let dirPopoverOpen = $state(false);
+  let newDirInput = $state("");
+  let sessionActionBusy = $state<"fork" | "compact" | null>(null);
   let userTouchedModel = false;
   let userTouchedPerm = false;
+  let userTouchedEffort = false;
 
   $effect(() => {
     if (!userTouchedModel && defaultModel) selectedModel = defaultModel;
@@ -124,6 +141,9 @@
   $effect(() => {
     if (!userTouchedPerm && defaultPermission)
       permissionMode = defaultPermission;
+  });
+  $effect(() => {
+    if (!userTouchedEffort && defaultEffort) effort = defaultEffort;
   });
 
   let conversationId = $state<string | null>(
@@ -211,6 +231,7 @@
 
   const builtinSlashCommands = [
     { cmd: "/usage", desc: "Cota restante de tokens/modelos" },
+    { cmd: "/fork", desc: "Bifurcar sessão atual (session/fork)" },
     { cmd: "/compact", desc: "Compactar histórico da sessão" },
     { cmd: "/diff", desc: "Exibir git status e diff atual" },
     { cmd: "/mem", desc: "Consultar memória persistente (ai-memory)" },
@@ -549,6 +570,7 @@
                 tool: ev.tool || "permissão",
                 command: ev.command || "",
                 options: Array.isArray(ev.options) ? ev.options : undefined,
+                diffs: Array.isArray(ev.diffs) ? ev.diffs : undefined,
               };
               interactionError = "";
               interactionSubmitting = false;
@@ -678,11 +700,16 @@
 
     try {
       const effectiveModel = opts?.modelOverride?.trim() || selectedModel;
+      const isOllama = effectiveModel.startsWith("ollama:");
       const job = await createJob({
         prompt: text || "Analise os arquivos anexados.",
         conversation_id: conversationId,
         model: effectiveModel,
         permission_mode: permissionMode,
+        effort: !isOllama && effort ? effort : undefined,
+        sandbox: !isOllama && sandboxMode ? true : undefined,
+        additional_dirs:
+          !isOllama && additionalDirs.length > 0 ? additionalDirs : undefined,
         attached_files: filesToSend.length > 0 ? filesToSend : undefined,
         slash_command: opts?.slashCommand,
       });
@@ -849,16 +876,67 @@
       scrollToBottom();
       return;
     }
-    if (normalized === "/compact" && !conversationId) {
-      messages = [
-        ...messages,
-        {
-          role: "agent",
-          content:
-            "> Não há conversa ativa para compactar. Envie uma mensagem ou carregue uma sessão primeiro.",
-        },
-      ];
-      scrollToBottom();
+    if (normalized === "/usage") {
+      try {
+        const rep = await getAGYUsage(true);
+        if (rep.available && rep.groups.length > 0) {
+          const lines = ["### Cota Atual do AGY"];
+          for (const g of rep.groups) {
+            lines.push(`**${g.name}**`);
+            for (const b of g.buckets) {
+              lines.push(`- ${b.name}: **${b.remaining_percent}%** (${b.description || b.window})`);
+            }
+          }
+          messages = [...messages, { role: "agent", content: lines.join("\n") }];
+          scrollToBottom();
+          onOpenUsage?.();
+          return;
+        }
+      } catch {
+        // fall back to CLI slash command
+      }
+    }
+    if (normalized === "/fork") {
+      if (!conversationId || conversationId.startsWith("local-")) {
+        messages = [
+          ...messages,
+          {
+            role: "agent",
+            content:
+              "> Bifurcação (`session/fork`) disponível apenas quando há uma sessão AGY ativa.",
+          },
+        ];
+        scrollToBottom();
+        return;
+      }
+      await triggerFork();
+      return;
+    }
+    if (normalized === "/compact") {
+      if (!conversationId) {
+        messages = [
+          ...messages,
+          {
+            role: "agent",
+            content:
+              "> Não há conversa ativa para compactar. Envie uma mensagem ou carregue uma sessão primeiro.",
+          },
+        ];
+        scrollToBottom();
+        return;
+      }
+      if (conversationId.startsWith("local-")) {
+        messages = [
+          ...messages,
+          {
+            role: "agent",
+            content: "> Compactação CLI disponível apenas para sessões AGY.",
+          },
+        ];
+        scrollToBottom();
+        return;
+      }
+      await triggerCompact();
       return;
     }
     await submitPromptInternal(cmd);
@@ -895,6 +973,86 @@
     localStorage.removeItem(convStorageKey);
     messages = [];
     notifyMeta("");
+  }
+
+  export async function triggerFork() {
+    if (!conversationId || conversationId.startsWith("local-") || sessionActionBusy) {
+      return;
+    }
+    sessionActionBusy = "fork";
+    try {
+      const res = await forkConversation(conversationId, additionalDirs);
+      const baseTitle = sessionTitle || deriveTitle(messages) || "Conversa AGY";
+      const nextTitle = baseTitle.includes("(Fork)")
+        ? baseTitle
+        : `${baseTitle} (Fork)`;
+      conversationId = res.conversation_id;
+      sessionTitle = nextTitle;
+      localStorage.setItem(convStorageKey, res.conversation_id);
+      messages = [
+        ...messages,
+        {
+          role: "agent",
+          content: `> **Sessão bifurcada (\`session/fork\`):** nova branch \`${res.conversation_id}\`. Os próximos prompts seguirão neste ramo.`,
+        },
+      ];
+      notifyMeta(nextTitle);
+      scrollToBottom();
+      onConversationForked?.(res.conversation_id, nextTitle);
+    } catch (err) {
+      messages = [
+        ...messages,
+        {
+          role: "agent",
+          content: `> Falha ao bifurcar conversa: ${err instanceof Error ? err.message : "erro desconhecido"}`,
+        },
+      ];
+      scrollToBottom();
+    } finally {
+      sessionActionBusy = null;
+    }
+  }
+
+  export async function triggerCompact() {
+    if (!conversationId || conversationId.startsWith("local-") || sessionActionBusy) {
+      return;
+    }
+    sessionActionBusy = "compact";
+    try {
+      const res = await compactConversation(conversationId);
+      messages = [
+        ...messages,
+        {
+          role: "agent",
+          content: `> **Contexto compactado:** ${res.output || "Sessão compactada com sucesso."}`,
+        },
+      ];
+      scrollToBottom();
+    } catch (err) {
+      messages = [
+        ...messages,
+        {
+          role: "agent",
+          content: `> Falha ao compactar sessão: ${err instanceof Error ? err.message : "erro desconhecido"}`,
+        },
+      ];
+      scrollToBottom();
+    } finally {
+      sessionActionBusy = null;
+    }
+  }
+
+  function addAdditionalDir() {
+    const clean = newDirInput.trim();
+    if (!clean) return;
+    if (!additionalDirs.includes(clean) && additionalDirs.length < 8) {
+      additionalDirs = [...additionalDirs, clean];
+    }
+    newDirInput = "";
+  }
+
+  function removeAdditionalDir(dir: string) {
+    additionalDirs = additionalDirs.filter((d) => d !== dir);
   }
 
   export async function submitExternalPrompt(promptText: string) {
@@ -1486,6 +1644,26 @@
       </div>
 
       <div class="flex items-center gap-1 shrink-0">
+        {#if conversationId && !conversationId.startsWith("local-")}
+          <button
+            type="button"
+            onclick={() => void triggerFork()}
+            disabled={sessionActionBusy !== null}
+            class="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--accent-fg)] transition-colors disabled:opacity-50"
+            title="Bifurcar conversa (session/fork)"
+          >
+            <Icon name="git-branch" size={13} />
+          </button>
+          <button
+            type="button"
+            onclick={() => void triggerCompact()}
+            disabled={sessionActionBusy !== null}
+            class="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--accent-fg)] transition-colors disabled:opacity-50"
+            title="Compactar sessão (agy conversations compact)"
+          >
+            <Icon name="minimize" size={13} />
+          </button>
+        {/if}
         {#if messages.length > 0}
           <button
             type="button"
@@ -1606,9 +1784,10 @@
                 <Button
                   variant="outline"
                   size="sm"
-                  onclick={() => runSlashCommand("/usage")}
+                  onclick={() =>
+                    onOpenUsage ? onOpenUsage() : runSlashCommand("/usage")}
                 >
-                  <Icon name="sparkles" size={13} class="text-accent-foreground" />
+                  <Icon name="gauge" size={13} class="text-accent-foreground" />
                   <span>Cota</span>
                 </Button>
                 {#if features.terminal}
@@ -1994,6 +2173,9 @@
               </div>
               <Badge variant="amber" size="xs" class="shrink-0">HITL</Badge>
             </div>
+            {#if approvalNeeded.diffs && approvalNeeded.diffs.length > 0}
+              <DiffPreview diffs={approvalNeeded.diffs} />
+            {/if}
             {#if approvalNeeded.command}
               <pre
                 class="bg-muted border border-border rounded-xl p-2.5 text-[11px] font-mono text-foreground overflow-x-auto">{approvalNeeded.command}</pre>
@@ -2004,18 +2186,37 @@
             {#if approvalNeeded.request_id && approvalNeeded.options && approvalNeeded.options.length > 0}
               <div class="flex flex-wrap items-center gap-2">
                 {#each approvalNeeded.options as opt (opt.option_id)}
-                  {@const isReject = opt.kind.includes("reject") || opt.option_id === "deny"}
+                  {@const scope =
+                    opt.scope ||
+                    (opt.kind.includes("reject") || opt.option_id === "deny"
+                      ? "reject"
+                      : opt.kind.includes("always") || opt.kind.includes("session")
+                        ? "session"
+                        : "once")}
+                  {@const isReject = scope === "reject"}
+                  {@const isSession = scope === "session"}
                   <Button
-                    variant={isReject ? "destructive" : "default"}
+                    variant={isReject
+                      ? "destructive"
+                      : isSession
+                        ? "outline"
+                        : "default"}
                     size="sm"
                     disabled={interactionSubmitting}
                     onclick={() => handleRespondApproval(opt.option_id)}
                     class={isReject
                       ? ""
-                      : "flex-1 bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500"}
+                      : isSession
+                        ? "flex-1 border-sky-500/45 bg-sky-500/12 text-sky-300 hover:bg-sky-500/20"
+                        : "flex-1 bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500"}
                   >
-                    <Icon name={isReject ? "close" : "check"} size={14} />
+                    <Icon name={isReject ? "close" : isSession ? "shield" : "check"} size={14} />
                     <span>{opt.name}</span>
+                    {#if !isReject}
+                      <span class="text-[9px] uppercase tracking-wide opacity-80 px-1 py-0.5 rounded bg-black/20">
+                        {isSession ? "Sessão" : "1x"}
+                      </span>
+                    {/if}
                   </Button>
                 {/each}
               </div>
@@ -2204,8 +2405,12 @@
                   variant="ghost"
                   size="xs"
                   onclick={() => {
-                    userInput = "/usage";
                     quotaExceededError = "";
+                    if (onOpenUsage) {
+                      onOpenUsage();
+                    } else {
+                      userInput = "/usage";
+                    }
                   }}
                 >
                   Consultar /usage
@@ -2254,15 +2459,60 @@
                     ? 'text-amber-500 border-amber-500/40'
                     : permissionMode === 'readonly'
                       ? 'text-accent-foreground'
-                      : 'text-emerald-500'}"
+                      : permissionMode === 'auto'
+                        ? 'text-sky-400 border-sky-500/40'
+                        : 'text-emerald-500'}"
                 >
                   <option value="copilot">Copiloto</option>
+                  <option value="auto">Auto</option>
                   <option value="autonomous">Autônomo</option>
                   <option value="readonly">Leitura</option>
                 </select>
+
+                {#if !selectedModel.startsWith("ollama:")}
+                  <select
+                    value={effort}
+                    onchange={(e) => {
+                      userTouchedEffort = true;
+                      effort = (e.target as HTMLSelectElement).value;
+                    }}
+                    title="Nível de raciocínio (ACP thought_level)"
+                    class="bg-muted border border-border rounded-full px-2 py-1 text-[11px] text-foreground focus:outline-none focus:border-ring shrink-0 transition-colors"
+                  >
+                    <option value="">Esforço</option>
+                    <option value="low">Low</option>
+                    <option value="medium">Med</option>
+                    <option value="high">High</option>
+                    <option value="xhigh">Extra</option>
+                  </select>
+                {/if}
               </div>
 
-              <div class="flex items-center gap-1 shrink-0">
+              <div class="flex flex-wrap items-center gap-1 shrink-0">
+                {#if !selectedModel.startsWith("ollama:")}
+                  <Button
+                    variant={sandboxMode ? "default" : "outline"}
+                    size="xs"
+                    onclick={() => (sandboxMode = !sandboxMode)}
+                    class={sandboxMode
+                      ? "bg-amber-500/20 border-amber-500/50 text-amber-300 hover:bg-amber-500/30"
+                      : ""}
+                    title="Executar sessão AGY em sandbox (--sandbox)"
+                  >
+                    <Icon name="lock" size={12} />
+                    <span>Sandbox</span>
+                  </Button>
+
+                  <Button
+                    variant={dirPopoverOpen || additionalDirs.length > 0 ? "default" : "outline"}
+                    size="xs"
+                    onclick={() => (dirPopoverOpen = !dirPopoverOpen)}
+                    title="Adicionar diretórios extras (--add-dir / additionalDirectories)"
+                  >
+                    <Icon name="folder-plus" size={12} />
+                    <span>Dirs{additionalDirs.length > 0 ? ` (${additionalDirs.length})` : ""}</span>
+                  </Button>
+                {/if}
                 <Button
                   variant={slashMenuOpen ? "default" : "outline"}
                   size="xs"
@@ -2386,6 +2636,62 @@
                     </Badge>
                   {/if}
                 {/each}
+              </div>
+            {/if}
+
+            {#if (dirPopoverOpen || additionalDirs.length > 0) && !selectedModel.startsWith("ollama:")}
+              <div class="rounded-xl border border-border bg-muted/60 px-2.5 py-2 space-y-1.5">
+                <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <span class="flex items-center gap-1.5 font-medium text-foreground">
+                    <Icon name="folder-plus" size={12} class="text-accent-foreground" />
+                    <span>Diretórios Adicionais (additionalDirectories)</span>
+                  </span>
+                  <button
+                    type="button"
+                    onclick={() => (dirPopoverOpen = false)}
+                    class="text-muted-foreground hover:text-foreground"
+                    aria-label="Fechar diretórios adicionais"
+                  >
+                    <Icon name="close" size={12} />
+                  </button>
+                </div>
+                {#if additionalDirs.length > 0}
+                  <div class="flex flex-wrap gap-1.5">
+                    {#each additionalDirs as dir (dir)}
+                      <Badge variant="accent" size="sm" class="gap-1.5 pr-1 font-mono text-[10px]">
+                        <span class="max-w-[180px] truncate">{dir}</span>
+                        <button
+                          type="button"
+                          onclick={() => removeAdditionalDir(dir)}
+                          aria-label="Remover diretório"
+                          class="rounded-full p-0.5 text-muted-foreground hover:text-rose-400"
+                        >
+                          <Icon name="close" size={10} />
+                        </button>
+                      </Badge>
+                    {/each}
+                  </div>
+                {/if}
+                {#if dirPopoverOpen}
+                  <div class="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      bind:value={newDirInput}
+                      onkeydown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          addAdditionalDir();
+                        }
+                      }}
+                      placeholder="/caminho/extra/no/host"
+                      class="flex-1 min-w-0 bg-background border border-border rounded-lg px-2 py-1 text-[11px] font-mono text-foreground focus:outline-none focus:border-ring"
+                    />
+                    <Button variant="outline" size="xs" onclick={addAdditionalDir}>
+                      <Icon name="plus" size={11} />
+                      <span>Adicionar</span>
+                    </Button>
+                  </div>
+                {/if}
               </div>
             {/if}
 
