@@ -295,6 +295,12 @@
       icon: "shield",
     },
     {
+      value: "auto",
+      label: "Auto",
+      desc: "Aprova edições/comandos seguros (--mode auto)",
+      icon: "shield",
+    },
+    {
       value: "autonomous",
       label: "Autônomo",
       desc: "Execução total sem bloqueios",

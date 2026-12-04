@@ -3,16 +3,22 @@ package jobs
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/runner"
 	"github.com/google/uuid"
@@ -52,6 +58,239 @@ type PermissionOption struct {
 	OptionID string `json:"option_id"`
 	Name     string `json:"name"`
 	Kind     string `json:"kind"`
+	Scope    string `json:"scope,omitempty"`
+}
+
+// ApprovalDiffHunk represents a structured file diff preview in an approval_needed card.
+type ApprovalDiffHunk struct {
+	Path    string `json:"path"`
+	OldText string `json:"old_text,omitempty"`
+	NewText string `json:"new_text,omitempty"`
+	Unified string `json:"unified,omitempty"`
+}
+
+type acpCapabilities struct {
+	ImagePrompt           bool
+	EmbeddedContext       bool
+	Fork                  bool
+	List                  bool
+	Load                  bool
+	Close                 bool
+	AdditionalDirectories bool
+	SystemPromptAppend    bool
+}
+
+type acpConfigOption struct {
+	ID      string `json:"id"`
+	Options []struct {
+		Value string `json:"value"`
+		Name  string `json:"name"`
+	} `json:"options"`
+}
+
+type acpSessionResult struct {
+	SessionID     string            `json:"sessionId"`
+	ConfigOptions []acpConfigOption `json:"configOptions"`
+}
+
+func parseACPCapabilities(raw json.RawMessage) acpCapabilities {
+	var parsed struct {
+		AgentCapabilities struct {
+			PromptCapabilities struct {
+				Image           bool `json:"image"`
+				EmbeddedContext bool `json:"embeddedContext"`
+			} `json:"promptCapabilities"`
+			SessionCapabilities struct {
+				Fork                  json.RawMessage `json:"fork"`
+				List                  json.RawMessage `json:"list"`
+				Load                  json.RawMessage `json:"load"`
+				Close                 json.RawMessage `json:"close"`
+				AdditionalDirectories json.RawMessage `json:"additionalDirectories"`
+			} `json:"sessionCapabilities"`
+			SessionCapabilitiesSnake struct {
+				Fork                  json.RawMessage `json:"fork"`
+				List                  json.RawMessage `json:"list"`
+				Load                  json.RawMessage `json:"load"`
+				Close                 json.RawMessage `json:"close"`
+				AdditionalDirectories json.RawMessage `json:"additionalDirectories"`
+			} `json:"session_capabilities"`
+			Meta struct {
+				Antigravity struct {
+					SystemPrompt struct {
+						Append bool `json:"append"`
+					} `json:"systemPrompt"`
+				} `json:"antigravity"`
+			} `json:"_meta"`
+		} `json:"agentCapabilities"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &parsed) != nil {
+		return acpCapabilities{}
+	}
+	sc := parsed.AgentCapabilities.SessionCapabilities
+	scs := parsed.AgentCapabilities.SessionCapabilitiesSnake
+	hasCap := func(a, b json.RawMessage) bool {
+		return (len(a) > 0 && string(a) != "null") || (len(b) > 0 && string(b) != "null")
+	}
+	return acpCapabilities{
+		ImagePrompt:           parsed.AgentCapabilities.PromptCapabilities.Image,
+		EmbeddedContext:       parsed.AgentCapabilities.PromptCapabilities.EmbeddedContext,
+		Fork:                  hasCap(sc.Fork, scs.Fork),
+		List:                  hasCap(sc.List, scs.List),
+		Load:                  hasCap(sc.Load, scs.Load),
+		Close:                 hasCap(sc.Close, scs.Close),
+		AdditionalDirectories: hasCap(sc.AdditionalDirectories, scs.AdditionalDirectories),
+		SystemPromptAppend:    parsed.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append,
+	}
+}
+
+func resolveAllowedAttachmentPath(rawPath, cacheDir, inboxDir string) string {
+	base := filepath.Base(strings.TrimSpace(rawPath))
+	if base == "" || base == "." || base == ".." || strings.ContainsAny(base, `/\`) {
+		return ""
+	}
+	candidates := []string{}
+	if strings.TrimSpace(cacheDir) != "" {
+		candidates = append(candidates, filepath.Join(filepath.Clean(cacheDir), "uploads", base))
+	}
+	if strings.TrimSpace(inboxDir) != "" {
+		candidates = append(candidates, filepath.Join(filepath.Clean(inboxDir), base))
+	}
+	for _, cand := range candidates {
+		info, err := os.Stat(cand)
+		if err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			return cand
+		}
+	}
+	return ""
+}
+
+func buildACPPromptBlocks(userPrompt string, attachedFiles []string, cacheDir, inboxDir string, caps acpCapabilities) ([]map[string]any, map[string]bool) {
+	blocks := []map[string]any{
+		{
+			"type": "text",
+			"text": userPrompt,
+		},
+	}
+	inlineIncluded := map[string]bool{}
+	if len(attachedFiles) == 0 || (!caps.ImagePrompt && !caps.EmbeddedContext) {
+		return blocks, inlineIncluded
+	}
+
+	imageExts := map[string]string{
+		".png":  "image/png",
+		".jpg":  "image/jpeg",
+		".jpeg": "image/jpeg",
+		".webp": "image/webp",
+		".gif":  "image/gif",
+	}
+	textExts := map[string]string{
+		".txt":    "text/plain",
+		".md":     "text/markdown",
+		".json":   "application/json",
+		".yaml":   "application/yaml",
+		".yml":    "application/yaml",
+		".log":    "text/plain",
+		".csv":    "text/csv",
+		".go":     "text/x-go",
+		".ts":     "text/typescript",
+		".tsx":    "text/typescript",
+		".js":     "text/javascript",
+		".jsx":    "text/javascript",
+		".py":     "text/x-python",
+		".sh":     "text/x-shellscript",
+		".toml":   "application/toml",
+		".sql":    "application/sql",
+		".html":   "text/html",
+		".css":    "text/css",
+		".xml":    "application/xml",
+		".svelte": "text/plain",
+	}
+
+	const maxImageBytes = 5 << 20
+	const maxTextBytes = 32 << 10
+
+	for _, orig := range attachedFiles {
+		localPath := resolveAllowedAttachmentPath(orig, cacheDir, inboxDir)
+		if localPath == "" {
+			continue
+		}
+		info, err := os.Stat(localPath)
+		if err != nil {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(localPath))
+		if imgMime, isImg := imageExts[ext]; isImg && caps.ImagePrompt {
+			if info.Size() <= maxImageBytes {
+				if raw, err := os.ReadFile(localPath); err == nil {
+					if m := mime.TypeByExtension(ext); m != "" {
+						imgMime = strings.Split(m, ";")[0]
+					}
+					blocks = append(blocks, map[string]any{
+						"type":     "image",
+						"data":     base64.StdEncoding.EncodeToString(raw),
+						"mimeType": imgMime,
+					})
+					inlineIncluded[orig] = true
+				}
+			}
+			continue
+		}
+		if txtMime, isTxt := textExts[ext]; isTxt && caps.EmbeddedContext {
+			if info.Size() <= maxTextBytes {
+				if raw, err := os.ReadFile(localPath); err == nil && utf8.Valid(raw) {
+					blocks = append(blocks, map[string]any{
+						"type": "resource",
+						"resource": map[string]any{
+							"uri":      "file://" + filepath.ToSlash(orig),
+							"mimeType": txtMime,
+							"text":     string(raw),
+						},
+					})
+					inlineIncluded[orig] = true
+				}
+			}
+		}
+	}
+	return blocks, inlineIncluded
+}
+
+func resolveThoughtLevelValue(requested string, configOptions []acpConfigOption) string {
+	req := strings.ToLower(strings.TrimSpace(requested))
+	if req == "" {
+		return ""
+	}
+	var allowed []string
+	for _, opt := range configOptions {
+		if opt.ID == "thought_level" {
+			for _, item := range opt.Options {
+				allowed = append(allowed, strings.ToLower(strings.TrimSpace(item.Value)))
+			}
+		}
+	}
+	if len(allowed) == 0 {
+		if req == "max" {
+			return "xhigh"
+		}
+		return req
+	}
+	for _, a := range allowed {
+		if a == req {
+			return req
+		}
+	}
+	if req == "max" {
+		for _, a := range allowed {
+			if a == "xhigh" {
+				return "xhigh"
+			}
+		}
+		for _, a := range allowed {
+			if a == "high" {
+				return "high"
+			}
+		}
+	}
+	return ""
 }
 
 // RespondToJob routes an interactive response (question answer or HITL decision) to a running job.
@@ -250,21 +489,26 @@ func (c *acpClient) closeAllPending() {
 	c.rpcMu.Unlock()
 }
 
-func (m *Manager) runAGYJobDispatch(ctx context.Context, jobID string, convID *string, prompt, selectedModel, permMode string) {
-	if ir, ok := m.runner.(runner.InteractiveRunner); ok && !strings.HasPrefix(strings.TrimSpace(prompt), "/usage") {
-		if m.runAGYACPJob(ctx, ir, jobID, convID, prompt, selectedModel, permMode) {
+func (m *Manager) runAGYJobDispatch(ctx context.Context, jobID string, convID *string, opts agyRunOptions) {
+	if ir, ok := m.runner.(runner.InteractiveRunner); ok && !strings.HasPrefix(strings.TrimSpace(opts.userPrompt), "/usage") {
+		if m.runAGYACPJob(ctx, ir, jobID, convID, opts) {
 			return
 		}
 	}
-	m.runAGYJob(ctx, jobID, convID, prompt, selectedModel, permMode)
+	m.runAGYJob(ctx, jobID, convID, opts)
 }
 
 // runAGYACPJob executes the prompt via bidirectional `agy acp` JSON-RPC.
 // Returns false only if `agy acp` is unavailable before any prompt executes (allowing `-p` fallback).
-func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner, jobID string, convID *string, prompt, selectedModel, permMode string) bool {
+func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner, jobID string, convID *string, opts agyRunOptions) bool {
+	selectedModel := opts.selectedModel
+	permMode := opts.permMode
 	args := []string{"agy", "acp"}
 	if permMode == "autonomous" {
 		args = append(args, "--dangerously-skip-permissions")
+	}
+	if opts.sandbox {
+		args = append(args, "--sandbox")
 	}
 
 	cmd, stdin, stdout, stderr, err := ir.StartInteractiveAGYProcess(ctx, args)
@@ -330,7 +574,7 @@ func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner,
 	}()
 
 	initCtx, initCancel := context.WithTimeout(ctx, 20*time.Second)
-	_, initErr := client.call(initCtx, "initialize", map[string]any{
+	initRaw, initErr := client.call(initCtx, "initialize", map[string]any{
 		"protocolVersion": 1,
 		"clientCapabilities": map[string]any{
 			"elicitation": map[string]any{
@@ -361,13 +605,35 @@ func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner,
 
 	defer m.cleanupJob(jobID)
 
+	caps := parseACPCapabilities(initRaw)
+	promptBlocks, inlineAttached := buildACPPromptBlocks(opts.userPrompt, opts.attachedFiles, m.cfg.Dirs.CacheDir, m.cfg.Dirs.InboxDir, caps)
+	sysAppend := m.buildSystemContext(opts.userPrompt, opts.attachedFiles, inlineAttached)
+	if !caps.SystemPromptAppend {
+		promptBlocks[0]["text"] = m.buildAgentPrompt(opts.userPrompt, opts.attachedFiles)
+	}
+
 	cwd := ir.AGYWorkingDir(ctx)
+	sessionParams := map[string]any{
+		"cwd":        cwd,
+		"mcpServers": []any{},
+	}
+	if caps.AdditionalDirectories && len(opts.additionalDirs) > 0 {
+		sessionParams["additionalDirectories"] = opts.additionalDirs
+	}
+	if caps.SystemPromptAppend && sysAppend != "" {
+		sessionParams["_meta"] = map[string]any{
+			"antigravity": map[string]any{
+				"systemPrompt": map[string]any{
+					"append": sysAppend,
+				},
+			},
+		}
+	}
+
+	var sessParsed acpSessionResult
 	if currentConvID != "" {
-		_, sessErr := client.call(ctx, "session/resume", map[string]any{
-			"sessionId":  currentConvID,
-			"cwd":        cwd,
-			"mcpServers": []any{},
-		})
+		sessionParams["sessionId"] = currentConvID
+		sessRaw, sessErr := client.call(ctx, "session/resume", sessionParams)
 		if sessErr != nil {
 			_ = stdin.Close()
 			<-readDone
@@ -375,11 +641,9 @@ func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner,
 			m.failJob(jobID, currentConvID, ctx, sessErr.Error())
 			return true
 		}
+		_ = json.Unmarshal(sessRaw, &sessParsed)
 	} else {
-		sessRaw, sessErr := client.call(ctx, "session/new", map[string]any{
-			"cwd":        cwd,
-			"mcpServers": []any{},
-		})
+		sessRaw, sessErr := client.call(ctx, "session/new", sessionParams)
 		if sessErr != nil {
 			_ = stdin.Close()
 			<-readDone
@@ -387,11 +651,8 @@ func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner,
 			m.failJob(jobID, currentConvID, ctx, sessErr.Error())
 			return true
 		}
-		var sessRes struct {
-			SessionID string `json:"sessionId"`
-		}
-		if json.Unmarshal(sessRaw, &sessRes) == nil && sessRes.SessionID != "" {
-			currentConvID = sessRes.SessionID
+		if json.Unmarshal(sessRaw, &sessParsed) == nil && sessParsed.SessionID != "" {
+			currentConvID = sessParsed.SessionID
 			_ = m.store.UpdateJob(jobID, &currentConvID, nil, nil)
 		}
 	}
@@ -422,6 +683,14 @@ func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner,
 		})
 	}
 
+	if targetThought := resolveThoughtLevelValue(opts.effort, sessParsed.ConfigOptions); targetThought != "" {
+		_, _ = client.call(ctx, "session/set_config_option", map[string]any{
+			"sessionId": currentConvID,
+			"configId":  "thought_level",
+			"value":     targetThought,
+		})
+	}
+
 	cancelWatchDone := make(chan struct{})
 	go func() {
 		select {
@@ -436,15 +705,15 @@ func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner,
 
 	_, promptErr := client.call(ctx, "session/prompt", map[string]any{
 		"sessionId": currentConvID,
-		"prompt": []map[string]any{
-			{
-				"type": "text",
-				"text": prompt,
-			},
-		},
+		"prompt":    promptBlocks,
 	})
 	close(cancelWatchDone)
 	reqWG.Wait()
+	if caps.Close && currentConvID != "" && ctx.Err() == nil {
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, _ = client.call(closeCtx, "session/close", map[string]any{"sessionId": currentConvID})
+		closeCancel()
+	}
 	_ = stdin.Close()
 	<-readDone
 	waitErr := cmd.Wait()
@@ -514,9 +783,176 @@ func mapPermModeToACP(permMode string) string {
 		return "plan"
 	case "copilot":
 		return "accept-edits"
+	case "auto":
+		return "auto"
 	default:
 		return ""
 	}
+}
+
+func validateACPSessionID(convID string) (string, error) {
+	clean := strings.TrimSpace(convID)
+	if clean == "" || clean == "." || clean == ".." || strings.ContainsAny(clean, "/\\ \t\r\n") {
+		return "", fmt.Errorf("invalid conversation ID")
+	}
+	return clean, nil
+}
+
+func (m *Manager) openControlACPClient(ctx context.Context) (runner.InteractiveRunner, *exec.Cmd, *acpClient, io.WriteCloser, <-chan struct{}, acpCapabilities, error) {
+	ir, ok := m.runner.(runner.InteractiveRunner)
+	if !ok {
+		return nil, nil, nil, nil, nil, acpCapabilities{}, fmt.Errorf("runner ativo não suporta protocolo ACP")
+	}
+	cmd, stdin, stdout, stderr, err := ir.StartInteractiveAGYProcess(ctx, []string{"agy", "acp"})
+	if err != nil {
+		return nil, nil, nil, nil, nil, acpCapabilities{}, err
+	}
+	client := newACPClient(stdin)
+	readDone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(stderr, 8192))
+	}()
+	go func() {
+		defer close(readDone)
+		defer client.closeAllPending()
+		scanner := bufio.NewScanner(stdout)
+		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			var msg acpRPCMessage
+			if json.Unmarshal([]byte(line), &msg) != nil {
+				continue
+			}
+			if len(msg.ID) > 0 && msg.Method == "" {
+				client.deliverResponse(msg)
+			}
+		}
+	}()
+
+	initCtx, initCancel := context.WithTimeout(ctx, 15*time.Second)
+	initRaw, initErr := client.call(initCtx, "initialize", map[string]any{
+		"protocolVersion":    1,
+		"clientCapabilities": map[string]any{},
+		"clientInfo": map[string]any{
+			"name":    "agy-mobile-gateway",
+			"version": "1.0.0",
+		},
+	})
+	initCancel()
+	if initErr != nil {
+		_ = stdin.Close()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		<-readDone
+		_ = cmd.Wait()
+		return nil, nil, nil, nil, nil, acpCapabilities{}, initErr
+	}
+	return ir, cmd, client, stdin, readDone, parseACPCapabilities(initRaw), nil
+}
+
+// ForkAGYConversation branches an existing AGY conversation using ACP `session/fork`.
+func (m *Manager) ForkAGYConversation(ctx context.Context, sourceConvID string, additionalDirs []string) (string, error) {
+	cleanID, err := validateACPSessionID(sourceConvID)
+	if err != nil {
+		return "", err
+	}
+	cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+
+	ir, cmd, client, stdin, readDone, caps, err := m.openControlACPClient(cctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		_ = stdin.Close()
+		<-readDone
+		_ = cmd.Wait()
+	}()
+
+	if !caps.Fork {
+		return "", fmt.Errorf("servidor AGY ACP no host não suporta session/fork (requer agy >= 1.5.23)")
+	}
+	params := map[string]any{
+		"sessionId":  cleanID,
+		"cwd":        ir.AGYWorkingDir(cctx),
+		"mcpServers": []any{},
+	}
+	cleanDirs := sanitizeAdditionalDirs(additionalDirs)
+	if caps.AdditionalDirectories && len(cleanDirs) > 0 {
+		params["additionalDirectories"] = cleanDirs
+	}
+	forkRaw, forkErr := client.call(cctx, "session/fork", params)
+	if forkErr != nil {
+		return "", forkErr
+	}
+	var forkRes struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(forkRaw, &forkRes); err != nil || strings.TrimSpace(forkRes.SessionID) == "" {
+		return "", fmt.Errorf("session/fork não retornou sessionId válido")
+	}
+	if caps.Close {
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, _ = client.call(closeCtx, "session/close", map[string]any{"sessionId": forkRes.SessionID})
+		closeCancel()
+	}
+	return forkRes.SessionID, nil
+}
+
+// ListAGYSessionsACP fetches active/saved AGY conversations using ACP `session/list`.
+func (m *Manager) ListAGYSessionsACP(ctx context.Context) ([]runner.ConversationSummary, error) {
+	cctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+
+	_, cmd, client, stdin, readDone, caps, err := m.openControlACPClient(cctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = stdin.Close()
+		<-readDone
+		_ = cmd.Wait()
+	}()
+
+	if !caps.List {
+		return []runner.ConversationSummary{}, nil
+	}
+	raw, err := client.call(cctx, "session/list", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Sessions []struct {
+			SessionID string `json:"sessionId"`
+			Cwd       string `json:"cwd"`
+			Title     string `json:"title"`
+			UpdatedAt string `json:"updatedAt"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, err
+	}
+	out := make([]runner.ConversationSummary, 0, len(parsed.Sessions))
+	for _, s := range parsed.Sessions {
+		if strings.TrimSpace(s.SessionID) == "" {
+			continue
+		}
+		title := strings.TrimSpace(s.Title)
+		if title == "" {
+			title = "Sessão AGY"
+		}
+		out = append(out, runner.ConversationSummary{
+			ID:        s.SessionID,
+			Title:     title,
+			UpdatedAt: s.UpdatedAt,
+			Engine:    "agy",
+		})
+	}
+	return out, nil
 }
 
 func (m *Manager) handleACPUpdate(
@@ -667,25 +1103,31 @@ func (m *Manager) handleACPServerRequest(ctx context.Context, client *acpClient,
 			toolName = "permissão"
 		}
 		cmdPreview := extractACPToolPreview(params.ToolCall)
+		diffs := extractACPPermissionDiffs(params.ToolCall)
 		opts := make([]PermissionOption, 0, len(params.Options))
 		for _, o := range params.Options {
 			opts = append(opts, PermissionOption{
 				OptionID: o.OptionID,
 				Name:     o.Name,
 				Kind:     o.Kind,
+				Scope:    classifyPermissionScope(o.Kind, o.OptionID),
 			})
 		}
 
 		ch := m.registerInteraction(jobID, reqID)
 		defer m.unregisterInteraction(jobID, reqID)
 
-		m.emitEvent(jobID, "approval_needed", map[string]any{
+		evPayload := map[string]any{
 			"type":       "approval_needed",
 			"request_id": reqID,
 			"tool":       toolName,
 			"command":    cmdPreview,
 			"options":    opts,
-		})
+		}
+		if len(diffs) > 0 {
+			evPayload["diffs"] = diffs
+		}
+		m.emitEvent(jobID, "approval_needed", evPayload)
 		go m.sendNtfy("AGY aguarda aprovação", fmt.Sprintf("%s: %s", toolName, truncateStr(cmdPreview, 120)), "", "high")
 
 		select {
@@ -813,4 +1255,268 @@ func (lw *lockedWriter) Write(p []byte) (int, error) {
 	lw.mu.Lock()
 	defer lw.mu.Unlock()
 	return lw.w.Write(p)
+}
+
+func classifyPermissionScope(kind, optionID string) string {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	id := strings.ToLower(strings.TrimSpace(optionID))
+	if strings.Contains(k, "reject") || id == "deny" || id == "reject" {
+		return "reject"
+	}
+	if strings.Contains(k, "always") || strings.Contains(k, "session") || strings.Contains(id, "session") || strings.Contains(id, "always") {
+		return "session"
+	}
+	if strings.Contains(k, "once") || k == "allow" || strings.Contains(id, "once") || id == "allow" {
+		return "once"
+	}
+	return "once"
+}
+
+func extractACPPermissionDiffs(toolCall map[string]any) []ApprovalDiffHunk {
+	if len(toolCall) == 0 {
+		return nil
+	}
+	var out []ApprovalDiffHunk
+	const maxDiffLines = 160
+
+	if items, ok := toolCall["content"].([]any); ok {
+		for _, raw := range items {
+			m, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			t, _ := m["type"].(string)
+			if t != "diff" {
+				continue
+			}
+			path, _ := m["path"].(string)
+			oldText := firstNonEmptyString(m, "oldText", "old_text")
+			newText := firstNonEmptyString(m, "newText", "new_text")
+			if path == "" && oldText == "" && newText == "" {
+				continue
+			}
+			out = append(out, ApprovalDiffHunk{
+				Path:    path,
+				OldText: oldText,
+				NewText: newText,
+				Unified: buildUnifiedDiff(oldText, newText, maxDiffLines),
+			})
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+
+	for _, field := range []string{"rawInput", "args"} {
+		inp, ok := toolCall[field].(map[string]any)
+		if !ok {
+			continue
+		}
+		path := firstNonEmptyString(inp, "Path", "TargetFile", "path", "file")
+		if edits, ok := inp["Edits"].([]any); ok && len(edits) > 0 {
+			for _, eraw := range edits {
+				em, ok := eraw.(map[string]any)
+				if !ok {
+					continue
+				}
+				oldText := firstNonEmptyString(em, "Target", "oldText", "old_text")
+				newText := firstNonEmptyString(em, "Replacement", "newText", "new_text")
+				if oldText == "" && newText == "" {
+					continue
+				}
+				out = append(out, ApprovalDiffHunk{
+					Path:    path,
+					OldText: oldText,
+					NewText: newText,
+					Unified: buildUnifiedDiff(oldText, newText, maxDiffLines),
+				})
+			}
+		} else if target, hasTarget := inp["Target"].(string); hasTarget {
+			repl, _ := inp["Replacement"].(string)
+			out = append(out, ApprovalDiffHunk{
+				Path:    path,
+				OldText: target,
+				NewText: repl,
+				Unified: buildUnifiedDiff(target, repl, maxDiffLines),
+			})
+		} else if content, hasContent := inp["Content"].(string); hasContent && path != "" {
+			out = append(out, ApprovalDiffHunk{
+				Path:    path,
+				NewText: content,
+				Unified: buildUnifiedDiff("", content, maxDiffLines),
+			})
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
+}
+
+func firstNonEmptyString(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k].(string); ok && v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func splitLinesNormalized(s string) []string {
+	if s == "" {
+		return nil
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	lines := strings.Split(s, "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
+
+type diffOp struct {
+	kind rune // ' ', '-', '+'
+	text string
+}
+
+func buildUnifiedDiff(oldText, newText string, maxLines int) string {
+	if maxLines <= 0 {
+		maxLines = 160
+	}
+	oldLines := splitLinesNormalized(oldText)
+	newLines := splitLinesNormalized(newText)
+	if len(oldLines) == 0 && len(newLines) == 0 {
+		return ""
+	}
+
+	var ops []diffOp
+	if len(oldLines)*len(newLines) <= 40000 {
+		n, m := len(oldLines), len(newLines)
+		dp := make([][]int, n+1)
+		for i := range dp {
+			dp[i] = make([]int, m+1)
+		}
+		for i := n - 1; i >= 0; i-- {
+			for j := m - 1; j >= 0; j-- {
+				if oldLines[i] == newLines[j] {
+					dp[i][j] = dp[i+1][j+1] + 1
+				} else if dp[i+1][j] >= dp[i][j+1] {
+					dp[i][j] = dp[i+1][j]
+				} else {
+					dp[i][j] = dp[i][j+1]
+				}
+			}
+		}
+		i, j := 0, 0
+		for i < n && j < m {
+			if oldLines[i] == newLines[j] {
+				ops = append(ops, diffOp{kind: ' ', text: oldLines[i]})
+				i++
+				j++
+			} else if dp[i+1][j] >= dp[i][j+1] {
+				ops = append(ops, diffOp{kind: '-', text: oldLines[i]})
+				i++
+			} else {
+				ops = append(ops, diffOp{kind: '+', text: newLines[j]})
+				j++
+			}
+		}
+		for i < n {
+			ops = append(ops, diffOp{kind: '-', text: oldLines[i]})
+			i++
+		}
+		for j < m {
+			ops = append(ops, diffOp{kind: '+', text: newLines[j]})
+			j++
+		}
+	} else {
+		for _, l := range oldLines {
+			ops = append(ops, diffOp{kind: '-', text: l})
+		}
+		for _, l := range newLines {
+			ops = append(ops, diffOp{kind: '+', text: l})
+		}
+	}
+
+	const ctxRadius = 3
+	include := make([]bool, len(ops))
+	hasChange := false
+	for idx, op := range ops {
+		if op.kind != ' ' {
+			hasChange = true
+			start := idx - ctxRadius
+			if start < 0 {
+				start = 0
+			}
+			end := idx + ctxRadius
+			if end >= len(ops) {
+				end = len(ops) - 1
+			}
+			for k := start; k <= end; k++ {
+				include[k] = true
+			}
+		}
+	}
+	if !hasChange {
+		return ""
+	}
+
+	var out []string
+	oldLineNo, newLineNo := 1, 1
+	inHunk := false
+	hunkStartIdx := 0
+	hunkOldStart, hunkNewStart := 1, 1
+	hunkOldCount, hunkNewCount := 0, 0
+
+	flushHunk := func(endIdx int) {
+		if !inHunk {
+			return
+		}
+		out = append(out, fmt.Sprintf("@@ -%d,%d +%d,%d @@", hunkOldStart, hunkOldCount, hunkNewStart, hunkNewCount))
+		for k := hunkStartIdx; k < endIdx; k++ {
+			if include[k] {
+				out = append(out, string(ops[k].kind)+ops[k].text)
+			}
+		}
+		inHunk = false
+	}
+
+	for idx, op := range ops {
+		if include[idx] {
+			if !inHunk {
+				inHunk = true
+				hunkStartIdx = idx
+				hunkOldStart = oldLineNo
+				hunkNewStart = newLineNo
+				hunkOldCount = 0
+				hunkNewCount = 0
+			}
+			switch op.kind {
+			case ' ':
+				hunkOldCount++
+				hunkNewCount++
+			case '-':
+				hunkOldCount++
+			case '+':
+				hunkNewCount++
+			}
+		} else if inHunk {
+			flushHunk(idx)
+		}
+		switch op.kind {
+		case ' ':
+			oldLineNo++
+			newLineNo++
+		case '-':
+			oldLineNo++
+		case '+':
+			newLineNo++
+		}
+	}
+	flushHunk(len(ops))
+
+	if len(out) > maxLines {
+		out = append(out[:maxLines], fmt.Sprintf("... (+%d linhas truncadas)", len(out)-maxLines))
+	}
+	return strings.Join(out, "\n")
 }

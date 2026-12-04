@@ -1,6 +1,16 @@
 # Backlog de Evolução — AGY Mobile Gateway
 
-Itens planejados para os próximos ciclos de refinamento:
+## Roadmap Estruturado v1.1–v1.4 (Plane `AGYGATEWAY`)
+A especificação técnica completa das próximas quatro fases foi consolidada em **[ROADMAP-V2-CORE-PLATFORM.md](./ROADMAP-V2-CORE-PLATFORM.md)** e sincronizada nos Módulos de Fase do Plane:
+
+- **Fase 1 (`v1.1`) — Upgrade de Core ACP (AGY v1.5.24+):** `AGYGATEWAY-33` (`systemPrompt.append`), `AGYGATEWAY-34` (blocos `image` / `embeddedContext`), `AGYGATEWAY-35` (`session/fork`, `additionalDirectories`, `effort`/`mode`/`sandbox`, `compact`), `AGYGATEWAY-36` (Diff Hunks no card HITL + `once` vs `session`), `AGYGATEWAY-37` (`agy usage --json`).
+- **Fase 2 (`v1.2`) — Operador Central Tool Hub (REST / UTCP / OpenAPI → MCP):** `AGYGATEWAY-38` (motor UTCP + catálogo SQLite + OpenAPI importer), `AGYGATEWAY-39` (`/mcp` Streamable HTTP com descoberta em 2 estágios + MCP Registry + spike `mcpServers`), `AGYGATEWAY-40` (SSRF guard, RBAC, HITL writes e auditoria), `AGYGATEWAY-41` (`ToolHubModal` + templates + Ollama tool-calling), `AGYGATEWAY-42` (`UTCP_HUB_URL` federado no `aegys-bot`).
+- **Fase 3 (`v1.3`) — Onboarding Core Kit, Host Doctor & `ai-memory` First-Class:** `AGYGATEWAY-43` (`/api/doctor` + Wizard na PWA), `AGYGATEWAY-44` (sidecar opt-in `profiles: ["memory"]`), `AGYGATEWAY-45` (fallback leve FTS5 em `gateway.db` com regra de não-sobreposição), `AGYGATEWAY-46` (Agent Plugin sanitizado `agy-gateway-kit` + CI).
+- **Fase 4 (`v1.4`) — Workspace Presets, Handoff Cross-Device & Governança Modular:** `AGYGATEWAY-47` (`workspace_profiles` + seletor unificado no `TerminalModal`/Cockpit), `AGYGATEWAY-48` (continuidade Desktop ↔ Mobile + cron *Morning Briefing*), `AGYGATEWAY-49` (isolamento de `packages/evolution` + `ENABLE_EVOLUTION=false`).
+
+---
+
+Itens planejados para os ciclos de refinamento da base `v1.0.0`:
 
 ## 1. Atalhos de Skills & MCP no Menu `/` (Slash Commands)
 - **`/publish`**: Template pronto para acionar deploy automatizado de aplicações estáticas/web.

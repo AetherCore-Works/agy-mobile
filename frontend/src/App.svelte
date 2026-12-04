@@ -26,6 +26,7 @@
     fetchSettings,
     fetchSlashCommands,
     fetchStatus,
+    getAGYUsage,
     logoutSession,
     registerGatewayServiceWorker,
     rejectEvolutionProposal,
@@ -41,6 +42,7 @@
     type OutboxFile,
     type PermissionMode,
     type SlashCommandItem,
+    type UsageReport,
   } from "./lib/api";
   import {
     THEME_PALETTES,
@@ -352,6 +354,38 @@
   let authWebAuthnCount = $state(0);
   let appBootstrapped = false;
 
+  // AGY Quota Usage Widget State
+  let usageReport = $state<UsageReport | null>(null);
+  let usageLoading = $state(false);
+  let usageOpen = $state(false);
+
+  let primaryUsagePct = $derived.by(() => {
+    const groups = usageReport?.available ? usageReport.groups : [];
+    const gemini =
+      groups.find((g) => g.name.toLowerCase().includes("gemini")) ?? groups[0];
+    if (!gemini || gemini.buckets.length === 0) return null;
+    const b5h = gemini.buckets.find((b) => b.window === "5h");
+    if (b5h) return b5h.remaining_percent;
+    return Math.min(...gemini.buckets.map((b) => b.remaining_percent));
+  });
+
+  async function refreshUsage(force = false) {
+    if (usageLoading) return;
+    usageLoading = true;
+    try {
+      usageReport = await getAGYUsage(force);
+    } catch (err) {
+      usageReport = {
+        available: false,
+        fetched_at: new Date().toISOString(),
+        groups: [],
+        error: err instanceof Error ? err.message : "Erro ao consultar cota",
+      };
+    } finally {
+      usageLoading = false;
+    }
+  }
+
   // Share Snapshot Modal
   let shareOpen = $state(false);
   let shareTitle = $state("Snapshot AGY");
@@ -465,6 +499,8 @@
       await refreshStatusAndOutbox();
       const loadedModels = await fetchModels().catch(() => models);
       if (loadedModels.length > 0) models = loadedModels;
+      usageReport = null;
+      void refreshUsage(false);
     } catch {
       // ignore
     }
@@ -651,6 +687,10 @@
 
     defaultModel = loadedSettings.default_model || "gemini-4-hydrogen-high";
     defaultPermission = loadedSettings.default_permission_mode || "copilot";
+
+    if (targetOnline) {
+      void refreshUsage(false);
+    }
 
     const convParam = new URLSearchParams(window.location.search).get("conv");
     if (convParam) {
@@ -850,6 +890,123 @@
     </div>
 
     <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
+      <!-- AGY Deterministic Usage Pill & Popover -->
+      <div class="relative">
+        <button
+          type="button"
+          onclick={() => {
+            usageOpen = !usageOpen;
+            if (usageOpen && (!usageReport || !usageReport.available)) {
+              void refreshUsage(false);
+            }
+          }}
+          class="flex items-center gap-1 px-2 py-1 rounded-full border border-border bg-muted/70 hover:bg-muted text-[11px] font-mono transition-colors {primaryUsagePct === null
+            ? 'text-muted-foreground'
+            : primaryUsagePct >= 40
+              ? 'text-emerald-400 border-emerald-500/35'
+              : primaryUsagePct >= 15
+                ? 'text-amber-400 border-amber-500/40'
+                : 'text-rose-400 border-rose-500/45'}"
+          title="Cota oficial AGY (agy usage --json)"
+          aria-label="Cota de uso AGY"
+        >
+          <Icon name="gauge" size={13} />
+          <span>{primaryUsagePct !== null ? `${primaryUsagePct}%` : "Cota"}</span>
+        </button>
+
+        {#if usageOpen}
+          <button
+            type="button"
+            aria-label="Fechar painel de cota"
+            onclick={() => (usageOpen = false)}
+            class="fixed inset-0 z-40 cursor-default"
+          ></button>
+          <div
+            transition:fly={{ y: -6, duration: 140, easing: cubicOut }}
+            class="absolute right-0 top-full mt-2 w-72 max-w-[calc(100vw-1.5rem)] z-50 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-2xl p-3 space-y-2.5 theme-surface"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                <Icon name="gauge" size={14} class="text-accent-foreground" />
+                <span>Cota AGY (Conta Ativa)</span>
+              </div>
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={usageLoading}
+                onclick={() => void refreshUsage(true)}
+                title="Atualizar agora"
+              >
+                <Icon name="refresh" size={12} class={usageLoading ? "animate-spin" : ""} />
+              </Button>
+            </div>
+
+            {#if usageLoading && !usageReport}
+              <p class="text-[11px] text-muted-foreground">Consultando agy usage --json...</p>
+            {:else if usageReport?.available && usageReport.groups.length > 0}
+              <div class="space-y-2.5 max-h-72 overflow-y-auto pr-0.5">
+                {#each usageReport.groups as grp (grp.name)}
+                  <div class="space-y-1.5">
+                    <div class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      {grp.name}
+                    </div>
+                    {#each grp.buckets as b (b.id)}
+                      <div class="space-y-1">
+                        <div class="flex items-center justify-between gap-2 text-[11px]">
+                          <span class="text-foreground truncate">{b.name}</span>
+                          <span class="font-mono font-semibold text-foreground">{b.remaining_percent}%</span>
+                        </div>
+                        <div class="h-1.5 rounded-full bg-muted overflow-hidden">
+                          <div
+                            class="h-full rounded-full transition-all {b.remaining_percent >= 40
+                              ? 'bg-emerald-500'
+                              : b.remaining_percent >= 15
+                                ? 'bg-amber-500'
+                                : 'bg-rose-500'}"
+                            style="width: {b.remaining_percent}%"
+                          ></div>
+                        </div>
+                        {#if b.description}
+                          <p class="text-[10px] text-muted-foreground leading-snug">{b.description}</p>
+                        {/if}
+                      </div>
+                    {/each}
+                  </div>
+                {/each}
+              </div>
+            {:else}
+              <p class="text-[11px] text-muted-foreground leading-relaxed">
+                {usageReport?.error || "Dados de cota indisponíveis neste host."}
+              </p>
+            {/if}
+          </div>
+        {/if}
+      </div>
+
+      <!-- Fork & Compact Active AGY Session -->
+      {#if focusedConvId && !focusedConvId.startsWith("local-")}
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onclick={() => void paneRefs[focusedTabId]?.triggerFork()}
+          class="hidden sm:inline-flex"
+          title="Bifurcar sessão (session/fork)"
+          aria-label="Bifurcar sessão"
+        >
+          <Icon name="git-branch" size={16} />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onclick={() => void paneRefs[focusedTabId]?.triggerCompact()}
+          class="hidden sm:inline-flex"
+          title="Compactar sessão (agy conversations compact)"
+          aria-label="Compactar sessão"
+        >
+          <Icon name="minimize" size={16} />
+        </Button>
+      {/if}
+
       <!-- Desktop Split View Toggle -->
       <Button
         variant={splitOpen ? "outline" : "ghost"}
@@ -1198,6 +1355,7 @@
         {features}
         {defaultModel}
         {defaultPermission}
+        defaultEffort={settings.default_effort || ""}
         {slashCommands}
         {outboxFiles}
         {outboxLoaded}
@@ -1211,6 +1369,17 @@
         onRejectProposal={handleRejectEvolutionProposal}
         onOutboxRefresh={refreshStatusAndOutbox}
         onOpenMediaPreview={(target) => (mediaPreviewTarget = target)}
+        onOpenUsage={() => {
+          usageOpen = true;
+          void refreshUsage(true);
+        }}
+        onConversationForked={(_newConvId, nextTitle) => {
+          const idx = tabs.findIndex((t) => t.id === focusedTabId);
+          if (idx >= 0) {
+            tabs[idx] = { ...tabs[idx], title: nextTitle };
+            tabs = tabs;
+          }
+        }}
         onFocus={() => {
           if (splitOpen) {
             focusedSide = tab.id === rightTabId ? "right" : "left";

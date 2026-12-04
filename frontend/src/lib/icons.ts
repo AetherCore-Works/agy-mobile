@@ -43,7 +43,11 @@ export type IconName =
   | 'lock'
   | 'thumbs-up'
   | 'thumbs-down'
-  | 'trending-up';
+  | 'trending-up'
+  | 'git-branch'
+  | 'minimize'
+  | 'folder-plus'
+  | 'gauge';
 
 export interface IconShape {
   tag: 'path' | 'circle' | 'rect' | 'line' | 'polyline' | 'polygon';
@@ -249,6 +253,27 @@ const ICONS: Record<IconName, IconShape[]> = {
   'trending-up': [
     { tag: 'polyline', attrs: { points: '23 6 13.5 15.5 8.5 10.5 1 18' } },
     { tag: 'polyline', attrs: { points: '17 6 23 6 23 12' } },
+  ],
+  'git-branch': [
+    { tag: 'line', attrs: { x1: 6, y1: 3, x2: 6, y2: 15 } },
+    { tag: 'circle', attrs: { cx: 18, cy: 6, r: 3 } },
+    { tag: 'circle', attrs: { cx: 6, cy: 18, r: 3 } },
+    { tag: 'path', attrs: { d: 'M18 9a9 9 0 0 1-9 9' } },
+  ],
+  minimize: [
+    { tag: 'polyline', attrs: { points: '4 14 10 14 10 20' } },
+    { tag: 'polyline', attrs: { points: '20 10 14 10 14 4' } },
+    { tag: 'line', attrs: { x1: 14, y1: 10, x2: 21, y2: 3 } },
+    { tag: 'line', attrs: { x1: 3, y1: 21, x2: 10, y2: 14 } },
+  ],
+  'folder-plus': [
+    { tag: 'path', attrs: { d: 'M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z' } },
+    { tag: 'line', attrs: { x1: 12, y1: 11, x2: 12, y2: 17 } },
+    { tag: 'line', attrs: { x1: 9, y1: 14, x2: 15, y2: 14 } },
+  ],
+  gauge: [
+    { tag: 'path', attrs: { d: 'M12 14l4-4' } },
+    { tag: 'path', attrs: { d: 'M3.34 19a10 10 0 1 1 17.32 0' } },
   ],
 };
 

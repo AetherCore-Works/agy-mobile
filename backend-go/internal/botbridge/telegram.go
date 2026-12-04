@@ -75,25 +75,27 @@ type TelegramAudioFile struct {
 
 // TelegramBot connects Telegram Bot API (long-polling or webhook) directly to jobs.Manager, Runner, and Outbox.
 type TelegramBot struct {
-	Cfg     config.GatewaySettings
-	Store   *db.GatewayDB
-	Runner  runner.Runner
-	Mgr     *jobs.Manager
-	Bridge  *Bridge
-	HTTP    *http.Client
-	APIBase string
+	Cfg      config.GatewaySettings
+	Store    *db.GatewayDB
+	Runner   runner.Runner
+	Mgr      *jobs.Manager
+	Bridge   *Bridge
+	CacheDir string
+	HTTP     *http.Client
+	APIBase  string
 }
 
 // NewTelegramBot creates a TelegramBot connector. APIBase defaults to https://api.telegram.org.
 func NewTelegramBot(cfg config.GatewaySettings, store *db.GatewayDB, r runner.Runner, mgr *jobs.Manager, bridge *Bridge) *TelegramBot {
 	return &TelegramBot{
-		Cfg:     cfg,
-		Store:   store,
-		Runner:  r,
-		Mgr:     mgr,
-		Bridge:  bridge,
-		HTTP:    &http.Client{Timeout: 45 * time.Second},
-		APIBase: "https://api.telegram.org",
+		Cfg:      cfg,
+		Store:    store,
+		Runner:   r,
+		Mgr:      mgr,
+		Bridge:   bridge,
+		CacheDir: cfg.Dirs.CacheDir,
+		HTTP:     &http.Client{Timeout: 45 * time.Second},
+		APIBase:  "https://api.telegram.org",
 	}
 }
 
@@ -285,6 +287,25 @@ func (t *TelegramBot) downloadFileToTemp(ctx context.Context, fileID, fallbackNa
 	return tmpPath, fmt.Sprintf("tg_%s_%s", time.Now().Format("20060102-150405"), base), nil
 }
 
+func (t *TelegramBot) stageLocalAttachmentCopy(tmpPath, destPath string) {
+	if strings.TrimSpace(t.CacheDir) == "" {
+		return
+	}
+	info, err := os.Stat(tmpPath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 6<<20 {
+		return
+	}
+	uploadsDir := filepath.Join(t.CacheDir, "uploads")
+	if err := os.MkdirAll(uploadsDir, 0o755); err != nil {
+		return
+	}
+	raw, err := os.ReadFile(tmpPath)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(filepath.Join(uploadsDir, filepath.Base(destPath)), raw, 0o644)
+}
+
 func (t *TelegramBot) transcribeAudioFile(ctx context.Context, audioPath, fileName string) (string, error) {
 	if enabled, _ := t.Cfg.Mods["whisper"].(bool); !enabled || t.Cfg.WhisperURL == "" {
 		return "", fmt.Errorf("whisper desativado")
@@ -441,6 +462,9 @@ func (t *TelegramBot) HandleUpdate(ctx context.Context, upd TelegramUpdate) (acc
 			return true, "dl_err"
 		}
 		destPath, saveErr := t.Runner.SaveToInbox(ctx, tmpPath, cleanName)
+		if saveErr == nil {
+			t.stageLocalAttachmentCopy(tmpPath, destPath)
+		}
 		_ = os.Remove(tmpPath)
 		if saveErr != nil {
 			_ = t.SendText(ctx, msg.Chat.ID, fmt.Sprintf("Falha ao salvar anexo no Inbox: %v", saveErr))
@@ -480,6 +504,9 @@ func (t *TelegramBot) HandleUpdate(ctx context.Context, upd TelegramUpdate) (acc
 			}
 		} else {
 			destPath, saveErr := t.Runner.SaveToInbox(ctx, tmpPath, cleanName)
+			if saveErr == nil {
+				t.stageLocalAttachmentCopy(tmpPath, destPath)
+			}
 			_ = os.Remove(tmpPath)
 			if saveErr == nil {
 				attached = append(attached, destPath)

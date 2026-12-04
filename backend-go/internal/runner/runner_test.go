@@ -92,3 +92,57 @@ func TestLocalRunnerBrainScan(t *testing.T) {
 		t.Fatal("expected non-empty LocalRunner.HostName")
 	}
 }
+
+func TestParseAGYUsageJSON(t *testing.T) {
+	sample := []byte(`{
+		"status": "SUCCESS",
+		"response": "Gemini Models\t51%",
+		"command": {
+			"name": "usage",
+			"data": {
+				"description": "Within each group, models share a weekly limit and a 5-hour limit.",
+				"groups": [
+					{
+						"name": "Gemini Models",
+						"description": "Gemini 4 Neon, Hydrogen",
+						"buckets": [
+							{
+								"id": "gemini-weekly",
+								"name": "Weekly Limit Remaining",
+								"description": "Refreshes in 3 days.",
+								"window": "weekly",
+								"remaining_fraction": 0.5068,
+								"reset_time": "2026-12-08T07:15:21Z"
+							},
+							{
+								"id": "gemini-5h",
+								"name": "Five Hour Limit Remaining",
+								"description": "Refreshes in 59 minutes.",
+								"window": "5h",
+								"remaining_fraction": 0.6284,
+								"reset_time": "2026-12-04T23:08:56Z"
+							}
+						]
+					}
+				]
+			}
+		}
+	}`)
+	rep, err := ParseAGYUsageJSON(sample)
+	if err != nil {
+		t.Fatalf("ParseAGYUsageJSON failed: %v", err)
+	}
+	if !rep.Available || len(rep.Groups) != 1 || len(rep.Groups[0].Buckets) != 2 {
+		t.Fatalf("unexpected usage report: %+v", rep)
+	}
+	if rep.Groups[0].Buckets[0].RemainingPercent != 51 || rep.Groups[0].Buckets[1].RemainingPercent != 63 {
+		t.Fatalf("unexpected percentages: %+v", rep.Groups[0].Buckets)
+	}
+
+	if badRep, err := ParseAGYUsageJSON([]byte(`not-json`)); err == nil || badRep.Available {
+		t.Fatalf("expected graceful error on invalid JSON, got rep=%+v err=%v", badRep, err)
+	}
+	if emptyRep, err := ParseAGYUsageJSON([]byte(`{"status":"OK","command":{"name":"usage","data":{"groups":[]}}}`)); err == nil || emptyRep.Available {
+		t.Fatalf("expected unavailable report on empty groups, got rep=%+v err=%v", emptyRep, err)
+	}
+}

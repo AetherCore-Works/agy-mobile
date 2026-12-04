@@ -1,4 +1,4 @@
-export type PermissionMode = 'readonly' | 'copilot' | 'autonomous';
+export type PermissionMode = 'readonly' | 'copilot' | 'auto' | 'autonomous';
 export type LaunchMode = 'panel' | 'silent';
 
 export interface ModelInfo {
@@ -290,6 +290,9 @@ export async function createJob(payload: {
   conversation_id: string | null;
   model: string;
   permission_mode: PermissionMode;
+  effort?: string;
+  sandbox?: boolean;
+  additional_dirs?: string[];
   attached_files?: string[];
   slash_command?: string;
 }): Promise<{ job_id: string; conversation_id: string | null; engine: string; model?: string; status: string }> {
@@ -330,6 +333,14 @@ export interface ApprovalOption {
   option_id: string;
   name: string;
   kind: string;
+  scope?: 'once' | 'session' | 'reject';
+}
+
+export interface ApprovalDiffHunk {
+  path: string;
+  old_text?: string;
+  new_text?: string;
+  unified?: string;
 }
 
 export interface ApprovalNeededState {
@@ -337,6 +348,66 @@ export interface ApprovalNeededState {
   tool: string;
   command: string;
   options?: ApprovalOption[];
+  diffs?: ApprovalDiffHunk[];
+}
+
+export interface UsageBucket {
+  id: string;
+  name: string;
+  description?: string;
+  window: string;
+  remaining_fraction: number;
+  remaining_percent: number;
+  reset_time?: string;
+}
+
+export interface UsageGroup {
+  name: string;
+  description?: string;
+  buckets: UsageBucket[];
+}
+
+export interface UsageReport {
+  available: boolean;
+  fetched_at: string;
+  description?: string;
+  groups: UsageGroup[];
+  raw_text?: string;
+  error?: string;
+}
+
+export async function getAGYUsage(refresh = false): Promise<UsageReport> {
+  const qs = refresh ? '?refresh=1' : '';
+  const res = await fetch(`/api/usage${qs}`);
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao consultar cota'));
+  return res.json();
+}
+
+export async function forkConversation(
+  convId: string,
+  additionalDirs?: string[],
+): Promise<{ ok: boolean; conversation_id: string; source_conversation_id: string }> {
+  const res = await fetch(`/api/conversations/${encodeURIComponent(convId)}/fork`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(
+      additionalDirs && additionalDirs.length > 0
+        ? { additional_dirs: additionalDirs }
+        : {},
+    ),
+  });
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao bifurcar conversa'));
+  return res.json();
+}
+
+export async function compactConversation(
+  convId: string,
+): Promise<{ ok: boolean; conversation_id: string; output: string }> {
+  const res = await fetch(`/api/conversations/${encodeURIComponent(convId)}/compact`, {
+    method: 'POST',
+  });
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao compactar sessão'));
+  return res.json();
 }
 
 export async function respondToJob(

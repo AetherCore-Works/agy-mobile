@@ -24,6 +24,7 @@ import (
 var PermissionModes = map[string][]string{
 	"readonly":   {"--mode", "plan"},
 	"copilot":    {"--mode", "accept-edits"},
+	"auto":       {"--mode", "auto"},
 	"autonomous": {"--dangerously-skip-permissions"},
 }
 
@@ -33,8 +34,53 @@ type CreateRequest struct {
 	ConversationID *string  `json:"conversation_id"`
 	Model          *string  `json:"model"`
 	PermissionMode *string  `json:"permission_mode"`
+	Effort         *string  `json:"effort,omitempty"`
+	Sandbox        bool     `json:"sandbox,omitempty"`
+	AdditionalDirs []string `json:"additional_dirs,omitempty"`
 	AttachedFiles  []string `json:"attached_files"`
 	SlashCommand   *string  `json:"slash_command,omitempty"`
+}
+
+type agyRunOptions struct {
+	userPrompt     string
+	selectedModel  string
+	permMode       string
+	effort         string
+	sandbox        bool
+	additionalDirs []string
+	attachedFiles  []string
+}
+
+func normalizeEffort(raw *string) string {
+	if raw == nil {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(*raw)) {
+	case "low", "medium", "high", "xhigh", "max":
+		return strings.ToLower(strings.TrimSpace(*raw))
+	default:
+		return ""
+	}
+}
+
+func sanitizeAdditionalDirs(dirs []string) []string {
+	if len(dirs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(dirs))
+	seen := make(map[string]bool, len(dirs))
+	for _, raw := range dirs {
+		clean := strings.TrimSpace(raw)
+		if clean == "" || strings.ContainsAny(clean, "\x00\r\n") || seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		out = append(out, clean)
+		if len(out) >= 8 {
+			break
+		}
+	}
+	return out
 }
 
 // JobFinishNotice describes a completed or failed background job for active alerts.
@@ -151,11 +197,11 @@ func (m *Manager) RouteAutoModel(ctx context.Context, prompt string, attached []
 	return "gemini-4-hydrogen-high"
 }
 
-// buildAgentPrompt appends learned Aegys rules and mobile Inbox/Outbox context to non-slash prompts so the user's prompt stays first for CLI title/preview extraction.
-func (m *Manager) buildAgentPrompt(userPrompt string, attachedFiles []string) string {
+// buildSystemContext builds learned Aegys rules and mobile Inbox/Outbox instructions cleanly without repeating the user's prompt.
+func (m *Manager) buildSystemContext(userPrompt string, attachedFiles []string, inlineIncluded map[string]bool) string {
 	trimmed := strings.TrimSpace(userPrompt)
 	if strings.HasPrefix(trimmed, "/") && len(attachedFiles) == 0 {
-		return trimmed
+		return ""
 	}
 
 	var suffix strings.Builder
@@ -175,12 +221,31 @@ func (m *Manager) buildAgentPrompt(userPrompt string, attachedFiles []string) st
 		}
 	}
 	if len(attachedFiles) > 0 {
-		fmt.Fprintf(
-			&suffix,
-			"[Arquivos anexados pelo usuário em %s: %s. Inspecione-os usando read_file conforme necessário.]\n",
-			m.cfg.Dirs.InboxDir,
-			strings.Join(attachedFiles, ", "),
-		)
+		var diskOnly []string
+		var inlined []string
+		for _, f := range attachedFiles {
+			if inlineIncluded != nil && inlineIncluded[f] {
+				inlined = append(inlined, f)
+			} else {
+				diskOnly = append(diskOnly, f)
+			}
+		}
+		if len(diskOnly) > 0 {
+			fmt.Fprintf(
+				&suffix,
+				"[Arquivos anexados pelo usuário em %s: %s. Inspecione-os usando read_file conforme necessário.]\n",
+				m.cfg.Dirs.InboxDir,
+				strings.Join(diskOnly, ", "),
+			)
+		}
+		if len(inlined) > 0 {
+			fmt.Fprintf(
+				&suffix,
+				"[Anexos enviados no prompt multimodal e também salvos em %s: %s.]\n",
+				m.cfg.Dirs.InboxDir,
+				strings.Join(inlined, ", "),
+			)
+		}
 	}
 	if m.cfg.Dirs.OutboxDir != "" {
 		fmt.Fprintf(
@@ -190,7 +255,16 @@ func (m *Manager) buildAgentPrompt(userPrompt string, attachedFiles []string) st
 			m.cfg.Dirs.OutboxDir,
 		)
 	}
-	ctxBlock := strings.TrimSpace(suffix.String())
+	return strings.TrimSpace(suffix.String())
+}
+
+// buildAgentPrompt appends learned Aegys rules and mobile Inbox/Outbox context to non-slash prompts so the user's prompt stays first for CLI title/preview extraction.
+func (m *Manager) buildAgentPrompt(userPrompt string, attachedFiles []string) string {
+	trimmed := strings.TrimSpace(userPrompt)
+	if strings.HasPrefix(trimmed, "/") && len(attachedFiles) == 0 {
+		return trimmed
+	}
+	ctxBlock := m.buildSystemContext(trimmed, attachedFiles, nil)
 	if ctxBlock == "" {
 		return trimmed
 	}
@@ -320,6 +394,9 @@ func (m *Manager) collectAndRecordOutbox(ctx context.Context, convID, jobID, sni
 // StartJob validates/persists a new job and launches its background execution goroutine.
 func (m *Manager) StartJob(ctx context.Context, req CreateRequest) (map[string]any, error) {
 	userPrompt := strings.TrimSpace(req.Prompt)
+	if userPrompt == "" && len(req.AttachedFiles) > 0 {
+		userPrompt = "Analise os arquivos anexados."
+	}
 	agentPrompt := m.buildAgentPrompt(userPrompt, req.AttachedFiles)
 
 	requestedModel := "gemini-4-hydrogen-high"
@@ -408,7 +485,15 @@ func (m *Manager) StartJob(ctx context.Context, req CreateRequest) (map[string]a
 	} else if m.cfg.Mode == "ide-bridge" {
 		go m.runIDEBridgeJob(jobCtx, jobID, convID, agentPrompt, selectedModel, permMode)
 	} else {
-		go m.runAGYJobDispatch(jobCtx, jobID, convID, agentPrompt, selectedModel, permMode)
+		go m.runAGYJobDispatch(jobCtx, jobID, convID, agyRunOptions{
+			userPrompt:     userPrompt,
+			selectedModel:  selectedModel,
+			permMode:       permMode,
+			effort:         normalizeEffort(req.Effort),
+			sandbox:        req.Sandbox,
+			additionalDirs: sanitizeAdditionalDirs(req.AdditionalDirs),
+			attachedFiles:  req.AttachedFiles,
+		})
 	}
 
 	return map[string]any{
@@ -538,10 +623,13 @@ func (m *Manager) runOllamaJob(ctx context.Context, jobID, convID, userPrompt, a
 	m.notifyJobResult(jobID, convID, "completed", "AGY (Local) Concluído", preview, "default")
 }
 
-func (m *Manager) runAGYJob(ctx context.Context, jobID string, convID *string, prompt, selectedModel, permMode string) {
+func (m *Manager) runAGYJob(ctx context.Context, jobID string, convID *string, opts agyRunOptions) {
 	defer m.cleanupJob(jobID)
 
 	beforeOutbox := m.snapshotOutbox(ctx)
+	prompt := m.buildAgentPrompt(opts.userPrompt, opts.attachedFiles)
+	selectedModel := opts.selectedModel
+	permMode := opts.permMode
 
 	permFlags := PermissionModes[permMode]
 	if len(permFlags) == 0 {
@@ -549,6 +637,15 @@ func (m *Manager) runAGYJob(ctx context.Context, jobID string, convID *string, p
 	}
 	args := []string{"agy", "-p", prompt, "--output-format", "stream-json"}
 	args = append(args, permFlags...)
+	if opts.sandbox {
+		args = append(args, "--sandbox")
+	}
+	if opts.effort != "" {
+		args = append(args, "--effort", opts.effort)
+	}
+	for _, dir := range opts.additionalDirs {
+		args = append(args, "--add-dir", dir)
+	}
 	if convID != nil && *convID != "" {
 		args = append(args, "--conversation", *convID)
 	}
