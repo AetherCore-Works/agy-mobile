@@ -142,3 +142,93 @@ Variáveis de ambiente reconhecidas pelo `agy-gateway` (podem ser passadas via a
 - **Wake-on-LAN / Terminal / Watchdog:** `ENABLE_WOL`, `WOL_MAC`, `ENABLE_TERMINAL`, `ENABLE_WATCHDOG`, `ENABLE_TELEMETRY`.
 - **Cockpit (`packages/cockpit`, opcional fora do Core):** painel vivo com gráficos SVG (VRAM, GPU Temp, CPU, RAM), top processos, controle Docker (`start/stop/logs`) e ações de energia protegidas. Rode `packages/cockpit/cmd/agy-cockpit` na workstation e habilite no Gateway com `ENABLE_COCKPIT=true` + `COCKPIT_URL=http://127.0.0.1:8099` (ou `--profile cockpit` no Docker Compose). Veja [packages/cockpit/README.md](../packages/cockpit/README.md).
 - **Memória Persistente `ai-memory` (Sidecar Opt-In):** ative com `docker compose --profile memory up -d` (ou passe `--with-memory` no `scripts/install.sh` / `-WithMemory` no `scripts/install-windows.ps1`) e conecte com 1 clique pelo **Host Doctor** na PWA. Sem `ai-memory` externo, o Gateway ativa automaticamente o fallback leve em SQLite FTS5 (`gateway.db`) sem sobreposição.
+
+---
+
+## 6. Configuração de `.env`, Webhooks (Aegys Bot), Modos ao Abrir e Problemas Comuns
+
+### 6.1 Como preencher o `.env`
+
+1. **Onde fica o arquivo `.env`:**
+   - **Windows (instalado via `scripts/install-windows.ps1`):** `%LOCALAPPDATA%\agy-gateway\.env`
+   - **Linux:** `~/.config/agy-gateway/.env`
+   - **macOS:** `~/Library/Application Support/agy-gateway/.env`
+   - **Desenvolvimento local / Docker:** `.env` na raiz do repositório (nunca commite arquivos `.env` reais — o `.gitignore` já os ignora).
+
+2. **Ordem de prioridade ao carregar (`backend-go/internal/config/config.go`):**
+   Quando `DATA_DIR` não está forçado no ambiente, o Gateway carrega o primeiro valor definido na ordem abaixo (sem sobrescrever chaves já carregadas antes):
+   1. `./.env` (pasta atual / `WorkingDirectory`)
+   2. `../.env`
+   3. `<pasta do executável>/.env`
+   4. `%LOCALAPPDATA%\agy-gateway\.env` (ou `~/.config/agy-gateway/.env` / `~/Library/Application Support/agy-gateway/.env`)
+   5. `<DataDir>/.env`
+
+3. **Exemplo mínimo para Windows local + integração com Aegys Bot:**
+   ```env
+   GATEWAY_MODE=standalone
+   PORT=8088
+   ENABLE_TERMINAL=true
+   ENABLE_TELEMETRY=true
+   ENABLE_COCKPIT=true
+   ENABLE_OLLAMA=true
+   COCKPIT_ADDR=127.0.0.1:8099
+   COCKPIT_URL=http://127.0.0.1:8099
+   COCKPIT_ALLOW_POWER=false
+   TTYD_WS_URL=ws://127.0.0.1:7681/terminal/ws
+   AGY_BIN=agy
+   AGY_WORKSPACE=C:\AGY-PROJECT\agy-mobile-gateway
+
+   # Webhooks para o Aegys Bot chamar POST /api/webhook/prompt
+   ENABLE_WEBHOOKS=true
+   WEBHOOK_SECRET=<gere-um-token-aleatorio-forte>
+
+   # Opcional: push de alertas do AGY Gateway -> Aegys Bot
+   # AEGYS_NOTIFY_URL=http://127.0.0.1:8090/api/v1/notify
+   # AEGYS_NOTIFY_TOKEN=<mesmo-AEGYS_API_SECRET-do-aegys-bot>
+   # AEGYS_NOTIFY_TARGETS=discord:<id>,whatsapp:<numero>
+   ```
+   - Pelo instalador automático, você pode gerar isso diretamente com:
+     - Windows: `.\scripts\install-windows.ps1 -WithWebhooks`
+     - Linux/macOS: `./scripts/install.sh --with-webhooks`
+   - **No `.env` do Aegys Bot**, aponte para o Gateway com exatamente o mesmo secret:
+     ```env
+     AI_BACKEND=agy-gateway
+     AGY_GATEWAY_URL=http://127.0.0.1:8088
+     AGY_GATEWAY_SECRET=<mesmo-valor-de-WEBHOOK_SECRET>
+     ```
+   - No Docker Compose / Raspberry Pi (`compose.yaml`), basta preencher `ENABLE_WEBHOOKS`, `WEBHOOK_SECRET` e (opcionalmente) `AEGYS_NOTIFY_*` no `.env` da stack e subir com `docker compose up -d --build`.
+
+### 6.2 Painel no Terminal vs Modo Silencioso (`launch-mode.json`)
+
+- **Na 1ª execução:** se `launch-mode.json` (`<DataDir>/launch-mode.json`) ainda não existir, o aplicativo abre o painel interativo no terminal com todas as opções (`[1]..[9]`, `[B]`, `[Q]`).
+- **Para trocar pelo Terminal:**
+  - Pressione **`[9]`** para alternar o modo ao abrir entre **`PAINEL TERMINAL`** e **`SILENCIOSO`** (já atualiza os atalhos `AGY.lnk` / `.desktop` / `.command`).
+  - Pressione **`[B]`** para manter o gateway e os sidecars em segundo plano, abrir o navegador e fechar apenas a janela do terminal (`[Q]` desliga os serviços).
+- **Para trocar pelo Painel Web:** acesse o menu lateral → aba **Configurações** → **Ao Abrir o AGY (Desktop)** e escolha **Painel no Terminal** ou **Modo Silencioso**.
+- **Atalhos/flags úteis:** `--panel` força a abertura do painel no terminal mesmo quando configurado em modo silencioso; `--daemon` sobe apenas em segundo plano headless.
+
+### 6.3 Rodar Produção (`:8088`) e Local Dev (`:8089`) ao mesmo tempo
+
+Se você já mantém o AGY instalado rodando na porta `:8088` (produção local para celular + Aegys Bot) e quer testar alterações do repositório em paralelo:
+```powershell
+$devBase = Join-Path $env:LOCALAPPDATA "agy-gateway-local-dev"
+New-Item -ItemType Directory -Force -Path (Join-Path $devBase "data"), (Join-Path $devBase "cache") | Out-Null
+$env:PORT = "8089"
+$env:ENABLE_TERMINAL = "false"
+$env:ENABLE_COCKPIT = "false"
+$env:DATA_DIR = Join-Path $devBase "data"
+$env:CACHE_DIR = Join-Path $devBase "cache"
+.\backend-go\agy-gateway.exe --daemon
+```
+Isso evita colisão de portas (`8088`, `8099`, `7681`) e evita que duas instâncias abram o mesmo `gateway.db` disparando crons/automações em duplicidade.
+
+### 6.4 Problemas comuns e como resolver
+
+| Sintoma | Causa | Solução |
+| :--- | :--- | :--- |
+| `401 Token Bearer inválido` em `POST /api/webhook/prompt` | `WEBHOOK_SECRET` vazio no AGY ou diferente de `AGY_GATEWAY_SECRET` no Aegys Bot (`VerifyBearer` bloqueia secret vazio). | Defina um `WEBHOOK_SECRET` não vazio no `.env` do AGY, copie o mesmo valor para `AGY_GATEWAY_SECRET` no `.env` do Aegys Bot e reinicie os dois. |
+| `403 Webhooks desativados (ENABLE_WEBHOOKS=false)` | `ENABLE_WEBHOOKS=true` ausente ou outro `.env` com maior prioridade sobrescreveu. | Verifique `./.env` na pasta de trabalho e `%LOCALAPPDATA%\agy-gateway\.env`, garantindo `ENABLE_WEBHOOKS=true` em ambos e reinicie o Gateway. |
+| Variáveis do `.env` ignoradas no Docker (`compose.yaml`) | O serviço `agy-gateway` precisa declarar as variáveis em `environment:`. | Use um `compose.yaml` atualizado com `ENABLE_WEBHOOKS`, `WEBHOOK_SECRET` e `AEGYS_NOTIFY_*` e rode `docker compose up -d --build`. |
+| Mudou `PORT` ou vars no `AppData`, mas o atalho usa outro valor | O atalho inicia com `WorkingDirectory` no repositório, onde `./.env` tem prioridade sobre `%LOCALAPPDATA%\agy-gateway\.env`. | Mantenha `./.env` sincronizado com `%LOCALAPPDATA%\agy-gateway\.env` ou remova `./.env` se quiser usar só o `AppData`. |
+| Atalho em `C:\ProgramData\Microsoft\Windows\Start Menu\AGY.lnk` não atualiza | Sem permissão de Administrador, o script atualiza apenas os atalhos do usuário (Desktop + Menu Iniciar do usuário). | Abra os atalhos da Área de Trabalho / Menu Iniciar do usuário, ou execute a sincronização como Administrador uma vez. |
+| Duas instâncias locais falham na porta `:8088` ou duplicam crons | Mesma `PORT` (`8088`) ou mesmo `DATA_DIR` (`gateway.db`). | Use `PORT=8089`, `ENABLE_TERMINAL=false`, `ENABLE_COCKPIT=false` e `DATA_DIR`/`CACHE_DIR` separados para a instância de desenvolvimento. |
