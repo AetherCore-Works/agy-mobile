@@ -42,7 +42,7 @@ Most remote coding-agent control panels assume your workstation is always on, sh
 - **Inbox & Outbox File Transfers:** Upload photos, camera captures, or documents from your phone to `~/agy-inbox/` and preview/download generated artifacts from `~/agy-outbox/`.
 - **Automations, Alerts & Outbound Bot Push:** Scheduled checks/prompts, webhooks, Telegram bridge, and unified outbound alert push (`AEGYS_NOTIFY_URL`) to notify Discord/Telegram via [Aegys Bot](https://github.com/AetherCore-Works/aegys-bot) when jobs finish or alerts fire.
 - **Native `xterm.js` WebSocket Terminal:** Integrated mobile SSH terminal proxied through `/terminal/ws` to `ttyd` with `visualViewport` keyboard handling and quick action keys.
-- **Slash Commands & Full-Text Search:** Mobile `/` palette (`/usage`, `/compact`, `/plan`, `/clear`, `/diff`, `/mem`, `/status`) and instant SQLite FTS5 conversation search.
+- **Slash Commands & Full-Text Search:** Mobile `/` palette (`/usage`, `/compact`, `/plan`, `/clear`, `/diff`, `/mem`, `/status`, `/evolve`) and instant SQLite FTS5 conversation search.
 
 ---
 
@@ -104,9 +104,11 @@ agy-mobile-gateway/
 │   └── internal/            # auth, automation, botbridge, config, db, evolution, jobs (acp + cli), runner, web, wol
 │       └── web/static/dist/ # Compiled Svelte 5 bundle embedded via //go:embed
 ├── frontend/                # Svelte 5 + Vite + TypeScript + Tailwind CSS v4 source
-├── docs/INSTALL.md          # Multi-platform installation & download guide
+├── packages/cockpit/        # Optional isolated Cockpit companion module
+├── docs/                    # ARCHITECTURE.md, INDEX.md, INSTALL.md, adr/, ROADMAP-V2-CORE-PLATFORM.md
 ├── scripts/                 # Build, RPi deploy, and test helper scripts
 ├── compose.yaml             # Docker Compose stack (agy-gateway + agy-ttyd)
+├── compose.dev.yml          # Local development Compose override
 ├── Dockerfile               # Multi-stage Go container build
 └── Dockerfile.ttyd          # Custom ttyd WebSocket terminal image
 ```

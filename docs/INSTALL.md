@@ -31,6 +31,7 @@ Baixe o executável pronto na página oficial de **[GitHub Releases (`v1.0.0`)](
 ```powershell
 $env:GATEWAY_MODE = "standalone"
 .\agy-gateway-windows-amd64.exe
+# (Nota: no Windows sem --daemon ou AGY_HEADLESS=1, abre o painel TUI interativo; use --daemon para modo headless.)
 ```
 4. Acesse no navegador ou celular (mesma rede/Tailscale): `http://<IP-DO-WINDOWS>:8088` (ou `http://localhost:8088`).
 
@@ -101,9 +102,10 @@ $env:GATEWAY_MODE = "ide-bridge"
 $env:IDE_BRIDGE_DIR = "$PWD\.agy-bridge"
 $env:IDE_BRIDGE_TIMEOUT_SEC = "300"
 .\agy-gateway-windows-amd64.exe
+# (Nota: no Windows sem --daemon ou AGY_HEADLESS=1, abre o painel TUI interativo; use --daemon para modo headless.)
 ```
 Como funciona:
-1. Ao enviar um prompt pelo celular, o gateway grava `.agy-bridge/inbox/<job_id>.json` contendo `{ "job_id", "conversation_id", "prompt", "model", "permission_mode", "workspace" }`.
+1. Ao enviar um prompt pelo celular, o gateway grava `.agy-bridge/inbox/<job_id>.json` contendo `{ "job_id", "conversation_id", "prompt", "model", "permission_mode", "created_at" }`.
 2. Um agente, extensão ou watcher ativo **dentro da IDE** lê o arquivo em `inbox/`, processa no contexto da IDE e grava a resposta em `.agy-bridge/outbox/<job_id>.json` (`{ "response": "...", "conversation_id": "..." }` ou `"error"`).
 3. O gateway detecta a resposta em `outbox/` e transmite via SSE para o celular em tempo real.
 
