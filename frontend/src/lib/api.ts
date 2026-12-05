@@ -73,6 +73,7 @@ export interface GatewaySettings {
   theme_palette?: 'sky' | 'emerald' | 'violet' | 'indigo' | 'amber' | 'rose';
   launch_mode?: LaunchMode;
   launch_mode_configured?: boolean;
+  hitl_approval_timeout_sec?: number;
 }
 
 export interface OutboxFile {
@@ -349,6 +350,8 @@ export interface ApprovalNeededState {
   command: string;
   options?: ApprovalOption[];
   diffs?: ApprovalDiffHunk[];
+  timeout_sec?: number;
+  expires_at?: string;
 }
 
 export interface UsageBucket {
@@ -1160,4 +1163,262 @@ export async function updateAegysRule(id: string, enabled: boolean): Promise<{ o
 export async function deleteAegysRule(id: string): Promise<void> {
   const res = await fetch(`/api/evolution/rules/${encodeURIComponent(id)}`, { method: 'DELETE' });
   if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao remover regra'));
+}
+
+// ---------- Central Tool Hub (UTCP / OpenAPI -> MCP) ----------
+
+export interface ToolHubSummary {
+  enabled: boolean;
+  manual_count: number;
+  tool_count: number;
+  mcp_server_count: number;
+  pending_approvals: number;
+  vault_enabled: boolean;
+  lan_allowlist: string[];
+  mcp_endpoint_path: string;
+}
+
+export interface ToolHubToolDef {
+  name: string;
+  description: string;
+  method: string;
+  path: string;
+  query_params?: string[];
+  body_schema?: Record<string, any>;
+  admin_only?: boolean;
+  requires_approval?: boolean;
+}
+
+export interface ToolHubManual {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  source: string;
+  configured: boolean;
+  missing_env?: string[];
+  tool_count: number;
+  created_at: string;
+  updated_at: string;
+  manual: {
+    manual_version: string;
+    utcp_version: string;
+    name: string;
+    description: string;
+    base_url: string;
+    auth: { type: string; header?: string; token?: string; value?: string };
+    headers?: Record<string, string>;
+    tools: ToolHubToolDef[];
+  };
+}
+
+export interface ToolHubTemplateSummary {
+  name: string;
+  description: string;
+  tool_count: number;
+  base_url: string;
+}
+
+export interface ToolHubToolSearchResult {
+  name: string;
+  manual: string;
+  method: string;
+  path: string;
+  description: string;
+  requires_approval: boolean;
+  admin_only: boolean;
+  configured: boolean;
+}
+
+export interface ToolHubSecretMeta {
+  key_name: string;
+  updated_at: string;
+}
+
+export interface ToolHubMCPServer {
+  id: string;
+  name: string;
+  transport: 'http' | 'stdio';
+  url?: string;
+  command?: string;
+  args?: string[];
+  headers?: Record<string, string>;
+  enabled: boolean;
+  notes?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ToolHubPendingApproval {
+  id: string;
+  tool_name: string;
+  manual_name: string;
+  method: string;
+  target_url: string;
+  actor: string;
+  source: string;
+  args?: Record<string, any>;
+  created_at: string;
+  expires_at: string;
+  timeout_sec: number;
+}
+
+export interface ToolHubAuditEntry {
+  id: number;
+  tool_name: string;
+  manual_name: string;
+  method: string;
+  target_url: string;
+  actor: string;
+  source: string;
+  status: string;
+  http_status: number;
+  duration_ms: number;
+  approved_by?: string;
+  error_msg?: string;
+  created_at: string;
+}
+
+export async function fetchToolHubSummary(): Promise<ToolHubSummary> {
+  const res = await fetch('/api/toolhub/summary');
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao carregar resumo do Tool Hub'));
+  return res.json();
+}
+
+export async function fetchToolHubManuals(): Promise<ToolHubManual[]> {
+  const res = await fetch('/api/toolhub/manuals');
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao listar manuais'));
+  return res.json();
+}
+
+export async function saveToolHubManual(payload: {
+  id?: string;
+  enabled?: boolean;
+  source?: string;
+  manual: ToolHubManual['manual'];
+}): Promise<ToolHubManual> {
+  const url = payload.id ? `/api/toolhub/manuals/${encodeURIComponent(payload.id)}` : '/api/toolhub/manuals';
+  const res = await fetch(url, {
+    method: payload.id ? 'PUT' : 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao salvar manual'));
+  return res.json();
+}
+
+export async function deleteToolHubManual(id: string): Promise<void> {
+  const res = await fetch(`/api/toolhub/manuals/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao excluir manual'));
+}
+
+export async function importToolHubOpenAPI(name: string, baseUrl: string, spec: string): Promise<ToolHubManual> {
+  const res = await fetch('/api/toolhub/import-openapi', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, base_url: baseUrl, spec }),
+  });
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao importar OpenAPI'));
+  return res.json();
+}
+
+export async function fetchToolHubTemplates(): Promise<ToolHubTemplateSummary[]> {
+  const res = await fetch('/api/toolhub/templates');
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao carregar templates'));
+  return res.json();
+}
+
+export async function installToolHubTemplate(name: string, baseUrl = ''): Promise<ToolHubManual> {
+  const res = await fetch(`/api/toolhub/templates/${encodeURIComponent(name)}/install`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ base_url: baseUrl }),
+  });
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao instalar template'));
+  return res.json();
+}
+
+export async function searchToolHubTools(q = '', manual = ''): Promise<ToolHubToolSearchResult[]> {
+  const params = new URLSearchParams();
+  if (q) params.set('q', q);
+  if (manual) params.set('manual', manual);
+  const res = await fetch(`/api/toolhub/tools?${params.toString()}`);
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao buscar tools'));
+  return res.json();
+}
+
+export async function callToolHubTool(
+  toolName: string,
+  args: Record<string, any>,
+  preApproved = false,
+): Promise<{ http_status: number; duration_ms: number; body: string; target_url: string; truncated?: boolean }> {
+  const res = await fetch(`/api/toolhub/tools/${encodeURIComponent(toolName)}/call`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ args, source: 'ui', actor: 'pwa', pre_approved: preApproved }),
+  });
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha na chamada da tool'));
+  return res.json();
+}
+
+export async function fetchToolHubSecrets(): Promise<{ vault_enabled: boolean; keys: ToolHubSecretMeta[] }> {
+  const res = await fetch('/api/toolhub/secrets');
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao listar segredos'));
+  return res.json();
+}
+
+export async function saveToolHubSecret(keyName: string, value: string): Promise<void> {
+  const res = await fetch(`/api/toolhub/secrets/${encodeURIComponent(keyName)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ value }),
+  });
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao salvar segredo'));
+}
+
+export async function deleteToolHubSecret(keyName: string): Promise<void> {
+  const res = await fetch(`/api/toolhub/secrets/${encodeURIComponent(keyName)}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao remover segredo'));
+}
+
+export async function fetchToolHubMCPServers(): Promise<ToolHubMCPServer[]> {
+  const res = await fetch('/api/toolhub/mcp-servers');
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao listar servidores MCP'));
+  return res.json();
+}
+
+export async function saveToolHubMCPServer(entry: Partial<ToolHubMCPServer>): Promise<ToolHubMCPServer> {
+  const res = await fetch('/api/toolhub/mcp-servers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(entry),
+  });
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao salvar servidor MCP'));
+  return res.json();
+}
+
+export async function deleteToolHubMCPServer(id: string): Promise<void> {
+  const res = await fetch(`/api/toolhub/mcp-servers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao remover servidor MCP'));
+}
+
+export async function fetchToolHubApprovals(): Promise<ToolHubPendingApproval[]> {
+  const res = await fetch('/api/toolhub/approvals');
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao listar aprovações'));
+  return res.json();
+}
+
+export async function respondToolHubApproval(id: string, approved: boolean): Promise<void> {
+  const res = await fetch(`/api/toolhub/approvals/${encodeURIComponent(id)}/respond`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ approved, actor: 'pwa' }),
+  });
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao responder aprovação'));
+}
+
+export async function fetchToolHubAudit(limit = 50): Promise<ToolHubAuditEntry[]> {
+  const res = await fetch(`/api/toolhub/audit?limit=${limit}`);
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao carregar auditoria'));
+  return res.json();
 }

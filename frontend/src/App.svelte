@@ -344,6 +344,7 @@
   let pendingEvolutionCount = $derived(pendingEvolutionProposals.length);
   let slashModalOpen = $state(false);
   let slashCommands = $state<SlashCommandItem[]>([]);
+  let toolHubOpen = $state(false);
   let unreadAlerts = $state(0);
   let hostManagerOpen = $state(false);
   let hostMenuOpen = $state(false);
@@ -1415,6 +1416,8 @@
   {pendingEvolutionCount}
   onOpenSlashCommands={() => (slashModalOpen = true)}
   slashCommandCount={slashCommands.length}
+  onOpenToolHub={() => (toolHubOpen = true)}
+  toolhubEnabled={features.toolhub !== false}
   onThemeChange={setTheme}
   onLockSession={handleLockSession}
   onAuthChanged={() => {
@@ -1425,6 +1428,12 @@
     defaultModel = s.default_model;
   }}
 />
+
+{#if toolHubOpen}
+  {#await import("./components/ToolHubModal.svelte") then { default: ToolHubModal }}
+    <ToolHubModal bind:open={toolHubOpen} />
+  {/await}
+{/if}
 
 {#if hostManagerOpen}
   {#await import("./components/HostManagerModal.svelte") then { default: HostManagerModal }}

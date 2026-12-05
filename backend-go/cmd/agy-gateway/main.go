@@ -84,12 +84,13 @@ func clipRunes(s string, maxLen int) string {
 }
 
 type settingsUpdateRequest struct {
-	DefaultPermissionMode *string `json:"default_permission_mode"`
-	DefaultModel          *string `json:"default_model"`
-	DefaultEffort         *string `json:"default_effort"`
-	ThemeMode             *string `json:"theme_mode"`
-	ThemePalette          *string `json:"theme_palette"`
-	LaunchMode            *string `json:"launch_mode"`
+	DefaultPermissionMode  *string `json:"default_permission_mode"`
+	DefaultModel           *string `json:"default_model"`
+	DefaultEffort          *string `json:"default_effort"`
+	ThemeMode              *string `json:"theme_mode"`
+	ThemePalette           *string `json:"theme_palette"`
+	LaunchMode             *string `json:"launch_mode"`
+	HitlApprovalTimeoutSec *int    `json:"hitl_approval_timeout_sec"`
 }
 
 type wolRequest struct {
@@ -749,6 +750,9 @@ func buildAppMuxWithAuth(
 		prefs := readLaunchPrefs(cfg.Dirs.DataDir)
 		settings["launch_mode"] = prefs.Mode
 		settings["launch_mode_configured"] = prefs.Configured
+		if _, exists := settings["hitl_approval_timeout_sec"]; !exists {
+			settings["hitl_approval_timeout_sec"] = cfg.HitlApprovalTimeoutSec
+		}
 		writeJSON(w, http.StatusOK, settings)
 	})
 
@@ -800,6 +804,13 @@ func buildAppMuxWithAuth(
 			}
 			updatedPrefs = &savedPrefs
 			patch["launch_mode"] = savedPrefs.Mode
+		}
+		if body.HitlApprovalTimeoutSec != nil {
+			if *body.HitlApprovalTimeoutSec < 0 || *body.HitlApprovalTimeoutSec > 3600 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "Timeout de aprovação HITL deve estar entre 0 e 3600 segundos"})
+				return
+			}
+			patch["hitl_approval_timeout_sec"] = *body.HitlApprovalTimeoutSec
 		}
 		updated, err := store.UpdateSettings(patch)
 		if err != nil {
@@ -1746,6 +1757,9 @@ func buildAppMuxWithAuth(
 	registerSlashCommandRoutes(mux, store)
 	if evo != nil {
 		registerEvolutionRoutes(mux, store, evo)
+	}
+	if hub := initToolHub(cfg, store, mgr, notifier); hub != nil {
+		registerToolHubRoutes(mux, hub)
 	}
 
 	web.RegisterRoutes(mux, web.StaticFS())

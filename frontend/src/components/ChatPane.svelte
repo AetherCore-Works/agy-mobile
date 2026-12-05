@@ -210,7 +210,28 @@
   let mediaChunks: BlobPart[] = [];
   let slashMenuOpen = $state(false);
   let approvalNeeded = $state<ApprovalNeededState | null>(null);
+  let approvalRemainingSec = $state<number | null>(null);
   let questionNeeded = $state<QuestionNeededState | null>(null);
+
+  $effect(() => {
+    const expiresAt = approvalNeeded?.expires_at;
+    if (!expiresAt) {
+      approvalRemainingSec = null;
+      return;
+    }
+    const targetMs = Date.parse(expiresAt);
+    if (Number.isNaN(targetMs)) {
+      approvalRemainingSec = null;
+      return;
+    }
+    const tick = () => {
+      const rem = Math.max(0, Math.ceil((targetMs - Date.now()) / 1000));
+      approvalRemainingSec = rem;
+    };
+    tick();
+    const timer = setInterval(tick, 500);
+    return () => clearInterval(timer);
+  });
   let interactionSubmitting = $state(false);
   let interactionError = $state("");
 
@@ -571,6 +592,8 @@
                 command: ev.command || "",
                 options: Array.isArray(ev.options) ? ev.options : undefined,
                 diffs: Array.isArray(ev.diffs) ? ev.diffs : undefined,
+                timeout_sec: typeof ev.timeout_sec === "number" ? ev.timeout_sec : undefined,
+                expires_at: ev.expires_at ? String(ev.expires_at) : undefined,
               };
               interactionError = "";
               interactionSubmitting = false;
@@ -582,7 +605,9 @@
                 approvalNeeded = null;
                 interactionSubmitting = false;
                 interactionError = "";
-                liveStatus = "Continuando execução...";
+                liveStatus = ev.timed_out
+                  ? "Aprovação expirou — ação recusada automaticamente; continuando..."
+                  : "Continuando execução...";
               }
             } else if (ev.type === "done") {
               questionNeeded = null;
@@ -2171,8 +2196,29 @@
                 <Icon name="shield" size={15} class="shrink-0" />
                 <span class="truncate">Aprovação HITL Necessária ({approvalNeeded.tool})</span>
               </div>
-              <Badge variant="amber" size="xs" class="shrink-0">HITL</Badge>
+              <div class="flex items-center gap-1.5 shrink-0">
+                {#if approvalRemainingSec !== null}
+                  <Badge
+                    variant={approvalRemainingSec <= 10 ? "amber" : "outline"}
+                    size="xs"
+                    class="tabular-nums gap-1"
+                  >
+                    <Icon name="clock" size={11} />
+                    <span>{approvalRemainingSec}s</span>
+                  </Badge>
+                {/if}
+                <Badge variant="amber" size="xs">HITL</Badge>
+              </div>
             </div>
+            {#if approvalRemainingSec !== null && approvalNeeded.timeout_sec && approvalNeeded.timeout_sec > 0}
+              {@const pct = Math.max(0, Math.min(100, Math.round((approvalRemainingSec / approvalNeeded.timeout_sec) * 100)))}
+              <div class="w-full h-1 rounded-full bg-amber-500/20 overflow-hidden">
+                <div
+                  class="h-full transition-all duration-300 {approvalRemainingSec <= 10 ? 'bg-destructive' : 'bg-amber-500'}"
+                  style="width: {pct}%"
+                ></div>
+              </div>
+            {/if}
             {#if approvalNeeded.diffs && approvalNeeded.diffs.length > 0}
               <DiffPreview diffs={approvalNeeded.diffs} />
             {/if}

@@ -44,6 +44,11 @@ type GatewaySettings struct {
 	CockpitToken           string
 	IDEBridgeDir           string
 	IDEBridgeTimeoutSec    int
+	HitlApprovalTimeoutSec int
+	ToolHubEnabled         bool
+	ToolHubManualsDir      string
+	ToolHubLANAllowlist    []string
+	GatewayMasterKey       string
 	TLSCertFile            string
 	TLSKeyFile             string
 	AuthToken              string
@@ -251,6 +256,14 @@ func Load() GatewaySettings {
 	if bridgeTimeout <= 0 {
 		bridgeTimeout = 180
 	}
+	hitlTimeout := intEnv("HITL_APPROVAL_TIMEOUT_SEC", 30)
+	if hitlTimeout < 0 {
+		hitlTimeout = 0
+	}
+	toolhubEnabled := boolEnv("ENABLE_TOOLHUB", true)
+	toolhubManualsDir := envOr("TOOLHUB_MANUALS_DIR", filepath.Join(dirs.DataDir, "toolhub"))
+	toolhubLANAllowlist := splitCSV(envOr("TOOLHUB_LAN_ALLOWLIST", ""))
+	gatewayMasterKey := strings.TrimSpace(os.Getenv("GATEWAY_MASTER_KEY"))
 	retentionDays := intEnv("RETENTION_DAYS", 30)
 	brainBackupMaxMB := intEnv("BRAIN_BACKUP_MAX_MB", 512)
 	aiMemoryURL := strings.TrimRight(envOr("AI_MEMORY_SERVER_URL", ""), "/")
@@ -302,6 +315,7 @@ func Load() GatewaySettings {
 		"cockpit":      cockpitEnabled,
 		"automations":  true,
 		"evolution":    boolEnv("ENABLE_EVOLUTION", true),
+		"toolhub":      toolhubEnabled,
 		"web_push":     true,
 		"ide_bridge":   isIDEBridge,
 		"telemetry":    boolEnv("ENABLE_TELEMETRY", isGateway),
@@ -341,6 +355,11 @@ func Load() GatewaySettings {
 		CockpitToken:           cockpitToken,
 		IDEBridgeDir:           bridgeDir,
 		IDEBridgeTimeoutSec:    bridgeTimeout,
+		HitlApprovalTimeoutSec: hitlTimeout,
+		ToolHubEnabled:         toolhubEnabled,
+		ToolHubManualsDir:      toolhubManualsDir,
+		ToolHubLANAllowlist:    toolhubLANAllowlist,
+		GatewayMasterKey:       gatewayMasterKey,
 		TLSCertFile:            tlsCertFile,
 		TLSKeyFile:             tlsKeyFile,
 		AuthToken:              authToken,

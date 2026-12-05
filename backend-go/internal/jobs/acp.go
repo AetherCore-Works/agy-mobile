@@ -344,6 +344,39 @@ func (m *Manager) unregisterInteraction(jobID, reqID string) {
 	m.mu.Unlock()
 }
 
+func (m *Manager) resolveHITLTimeoutSec() int {
+	if m != nil && m.store != nil {
+		if v, ok := m.store.GetSettingInt("hitl_approval_timeout_sec"); ok {
+			if v < 0 {
+				return 0
+			}
+			return v
+		}
+	}
+	if m != nil && m.cfg.HitlApprovalTimeoutSec > 0 {
+		return m.cfg.HitlApprovalTimeoutSec
+	}
+	return 0
+}
+
+// selectFailClosedOptionID picks a safe deny/reject option when HITL times out (never auto-approves).
+func selectFailClosedOptionID(opts []PermissionOption) string {
+	for _, o := range opts {
+		if o.Scope == "reject" || o.Scope == "deny" {
+			idLow := strings.ToLower(o.OptionID)
+			if strings.Contains(idLow, "once") {
+				return o.OptionID
+			}
+		}
+	}
+	for _, o := range opts {
+		if o.Scope == "reject" || o.Scope == "deny" {
+			return o.OptionID
+		}
+	}
+	return ""
+}
+
 type acpRPCMessage struct {
 	JSONRPC string          `json:"jsonrpc,omitempty"`
 	ID      json.RawMessage `json:"id,omitempty"`
@@ -783,7 +816,7 @@ func mapPermModeToACP(permMode string) string {
 		return "plan"
 	case "copilot":
 		return "accept-edits"
-	case "auto":
+	case "auto", "autonomous":
 		return "auto"
 	default:
 		return ""
@@ -1117,6 +1150,7 @@ func (m *Manager) handleACPServerRequest(ctx context.Context, client *acpClient,
 		ch := m.registerInteraction(jobID, reqID)
 		defer m.unregisterInteraction(jobID, reqID)
 
+		timeoutSec := m.resolveHITLTimeoutSec()
 		evPayload := map[string]any{
 			"type":       "approval_needed",
 			"request_id": reqID,
@@ -1124,12 +1158,25 @@ func (m *Manager) handleACPServerRequest(ctx context.Context, client *acpClient,
 			"command":    cmdPreview,
 			"options":    opts,
 		}
+		if timeoutSec > 0 {
+			evPayload["timeout_sec"] = timeoutSec
+			evPayload["expires_at"] = time.Now().UTC().Add(time.Duration(timeoutSec) * time.Second).Format(time.RFC3339)
+		}
 		if len(diffs) > 0 {
 			evPayload["diffs"] = diffs
 		}
 		m.emitEvent(jobID, "approval_needed", evPayload)
 		go m.sendNtfy("AGY aguarda aprovação", fmt.Sprintf("%s: %s", toolName, truncateStr(cmdPreview, 120)), "", "high")
 
+		var timer *time.Timer
+		var timerCh <-chan time.Time
+		if timeoutSec > 0 {
+			timer = time.NewTimer(time.Duration(timeoutSec) * time.Second)
+			defer timer.Stop()
+			timerCh = timer.C
+		}
+
+		timedOut := false
 		select {
 		case reply := <-ch:
 			if strings.TrimSpace(reply.OptionID) != "" {
@@ -1144,16 +1191,35 @@ func (m *Manager) handleACPServerRequest(ctx context.Context, client *acpClient,
 					"outcome": map[string]any{"outcome": "cancelled"},
 				})
 			}
+		case <-timerCh:
+			timedOut = true
+			if denyID := selectFailClosedOptionID(opts); denyID != "" {
+				client.replyResult(req.ID, map[string]any{
+					"outcome": map[string]any{
+						"outcome":  "selected",
+						"optionId": denyID,
+					},
+				})
+			} else {
+				client.replyResult(req.ID, map[string]any{
+					"outcome": map[string]any{"outcome": "cancelled"},
+				})
+			}
 		case <-ctx.Done():
 			client.replyResult(req.ID, map[string]any{
 				"outcome": map[string]any{"outcome": "cancelled"},
 			})
 		}
 
-		m.emitEvent(jobID, "approval_resolved", map[string]any{
+		resolvedPayload := map[string]any{
 			"type":       "approval_resolved",
 			"request_id": reqID,
-		})
+		}
+		if timedOut {
+			resolvedPayload["timed_out"] = true
+			resolvedPayload["reason"] = "timeout"
+		}
+		m.emitEvent(jobID, "approval_resolved", resolvedPayload)
 
 	default:
 		client.replyError(req.ID, -32601, fmt.Sprintf("unsupported client method: %s", req.Method))

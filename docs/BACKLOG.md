@@ -42,7 +42,7 @@ Responsabilidades do núcleo Go (`agy-gateway`), banco SQLite, Scheduler e integ
 ---
 
 ## 4. Ecossistema Bot — Aegys Bot (Repositório Dedicado)
-A camada conversacional multi-canal (Discord, Telegram, WhatsApp via providers plugáveis, roteamento híbrido *Fast-Path/AI-Path* e RBAC em 2 níveis) evolui no repositório dedicado **[AetherCore-Works/aegys-bot](https://github.com/AetherCore-Works/aegys-bot)**, consumindo a API do `agy-gateway` ou backends LLM standalone.
+A camada conversacional multi-canal (Discord, Telegram, WhatsApp via providers plugáveis, roteamento híbrido *Fast-Path/AI-Path* e RBAC em 2 níveis) evolui no repositório dedicado **[AetherCore-Works/aegys-bot](https://github.com/AetherCore-Works/aegys-bot)**, consumindo a API do `agy-gateway` (incluindo federação opcional via `UTCP_HUB_URL` para o Tool Hub central) ou backends LLM standalone.
 
 ---
 
@@ -68,8 +68,8 @@ Itens aprovados para planejamento e execução em ciclos futuros:
 
 - [x] **Detecção Limpa de `429 / RESOURCE_EXHAUSTED` + Notificação na PWA/Bots:**
   - Reconhecer erro de cota esgotada no `manager.go` (`IsQuotaExceededError` + `error_code: "quota_exceeded"`), interromper o job sem retry/failover automático entre contas e exibir card de ação manual na interface.
-- [ ] **Painel/Atalhos de Cota (`/usage` e `/credits`):**
-  - Expor atalho rápido para consultar uso de cota e AI Credits do `agy` na conta atualmente autenticada (atalho `/usage` já exposto no card de cota).
+- [x] **Painel/Atalhos de Cota (`/usage` e `/credits`):**
+  - Expor atalho rápido para consultar uso de cota e AI Credits do `agy` na conta atualmente autenticada (atalho `/usage` e `GET /api/usage` implementados; veja [ROADMAP-V2-CORE-PLATFORM.md](ROADMAP-V2-CORE-PLATFORM.md)).
 - [x] **Assistente Guiado de Troca Manual via *Remote SSH OAuth* (`TerminalModal`):**
   - Quando o usuário optar por trocar manualmente entre contas pagas legítimas, abrir sessão interativa no terminal do host para o próprio usuário rodar `/logout` + `agy` (modo Remote SSH OAuth), destacando a URL oficial de login clicável no celular e facilitando colar o *authorization code* descartável direto no `stdin` do `agy` (sem capturar/armazenar tokens no gateway).
 - [x] **Fallback Explícito de Backend (Ollama Local ou `GEMINI_API_KEY`):**
