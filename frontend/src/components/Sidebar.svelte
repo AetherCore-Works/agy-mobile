@@ -57,6 +57,7 @@
     slashCommandCount = 0,
     onOpenToolHub,
     toolhubEnabled = true,
+    onOpenDoctor,
     onSettingsSaved,
     onThemeChange,
     onLockSession,
@@ -82,6 +83,7 @@
     slashCommandCount?: number;
     onOpenToolHub?: () => void;
     toolhubEnabled?: boolean;
+    onOpenDoctor?: () => void;
     onSettingsSaved: (s: GatewaySettings) => void;
     onThemeChange: (mode: ThemeMode, palette: ThemePalette) => void;
     onLockSession?: () => void;
@@ -946,6 +948,23 @@
             <div class="flex items-center gap-2">
               <Icon name="plug" size={15} class="text-[var(--accent-fg)]" />
               <span>Tool Hub (UTCP / MCP)</span>
+            </div>
+            <Icon name="chevron-down" size={14} class="-rotate-90 text-[var(--text-faint)]" />
+          </button>
+        {/if}
+
+        {#if onOpenDoctor}
+          <button
+            type="button"
+            onclick={() => {
+              open = false;
+              onOpenDoctor?.();
+            }}
+            class="w-full p-2.5 rounded-xl bg-[var(--bg-input)] hover:border-[var(--border-strong)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-semibold flex items-center justify-between gap-2 transition-all active:scale-[0.98]"
+          >
+            <div class="flex items-center gap-2">
+              <Icon name="activity" size={15} class="text-[var(--accent-fg)]" />
+              <span>Host Doctor & Kit</span>
             </div>
             <Icon name="chevron-down" size={14} class="-rotate-90 text-[var(--text-faint)]" />
           </button>

@@ -51,7 +51,8 @@ export type IconName =
   | 'plug'
   | 'key'
   | 'file-code'
-  | 'copy';
+  | 'copy'
+  | 'activity';
 
 export interface IconShape {
   tag: 'path' | 'circle' | 'rect' | 'line' | 'polyline' | 'polygon';
@@ -299,6 +300,9 @@ const ICONS: Record<IconName, IconShape[]> = {
   copy: [
     { tag: 'rect', attrs: { width: '14', height: '14', x: '8', y: '8', rx: '2', ry: '2' } },
     { tag: 'path', attrs: { d: 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2' } },
+  ],
+  activity: [
+    { tag: 'polyline', attrs: { points: '22 12 18 12 15 21 9 3 6 12 2 12' } },
   ],
 };
 

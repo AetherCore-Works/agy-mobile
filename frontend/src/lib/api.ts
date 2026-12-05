@@ -1422,3 +1422,99 @@ export async function fetchToolHubAudit(limit = 50): Promise<ToolHubAuditEntry[]
   if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao carregar auditoria'));
   return res.json();
 }
+
+// ---------- Host Doctor & Zero-Setup Memory Fallback ----------
+
+export interface DoctorRecommendation {
+  id: string;
+  title: string;
+  description: string;
+  action: 'connect_ai_memory' | 'install_gateway_kit' | 'connect_toolhub_mcp';
+  default_url?: string;
+  sidecar_cmd?: string;
+  priority: string;
+}
+
+export interface DoctorReport {
+  checked_at: string;
+  host_name: string;
+  host_os: string;
+  host_online: boolean;
+  agy_installed: boolean;
+  agy_version?: string;
+  mcp_servers: string[];
+  installed_plugins: string[];
+  ai_memory_mcp_configured: boolean;
+  ai_memory_reachable: boolean;
+  external_ai_memory_active: boolean;
+  fallback_memory_active: boolean;
+  fallback_memory_notes: number;
+  toolhub_enabled: boolean;
+  toolhub_mcp_configured: boolean;
+  gateway_kit_installed: boolean;
+  ollama_models_count: number;
+  whisper_configured: boolean;
+  recommendations: DoctorRecommendation[];
+}
+
+export interface MemoryNote {
+  id: string;
+  project: string;
+  title: string;
+  content: string;
+  tags: string;
+  pinned: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function fetchDoctorReport(refresh = false): Promise<DoctorReport> {
+  const res = await fetch(`/api/doctor${refresh ? '?refresh=1' : ''}`);
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao executar Host Doctor'));
+  return res.json();
+}
+
+export async function runDoctorAction(payload: {
+  action: string;
+  url?: string;
+  source?: string;
+}): Promise<{ ok: boolean; action: string; command: string; output: string }> {
+  const res = await fetch('/api/doctor/action', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha na ação do Host Doctor'));
+  return res.json();
+}
+
+export async function fetchMemoryNotes(q = '', project = ''): Promise<{ fallback_active: boolean; notes: MemoryNote[] }> {
+  const params = new URLSearchParams();
+  if (q) params.set('q', q);
+  if (project) params.set('project', project);
+  const res = await fetch(`/api/memory/notes?${params.toString()}`);
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao buscar notas de memória'));
+  return res.json();
+}
+
+export async function saveMemoryNote(note: {
+  id?: string;
+  project?: string;
+  title: string;
+  content: string;
+  tags?: string;
+  pinned?: boolean;
+}): Promise<MemoryNote> {
+  const res = await fetch('/api/memory/notes', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(note),
+  });
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao salvar nota'));
+  return res.json();
+}
+
+export async function deleteMemoryNote(id: string): Promise<void> {
+  const res = await fetch(`/api/memory/notes/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao remover nota'));
+}

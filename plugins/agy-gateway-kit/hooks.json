@@ -1,0 +1,15 @@
+{
+  "secret-path-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "read_file|view_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -c \"import json,sys,re; d=json.load(sys.stdin); p=str(d.get('tool_input',{}).get('Path') or d.get('tool_input',{}).get('AbsolutePath') or ''); sys.exit(2 if re.search(r'(^|/)(\\.env($|\\.)|id_ed25519|id_rsa|.*\\.(pem|key|p12|pfx)$)', p) else 0)\""
+          }
+        ]
+      }
+    ]
+  }
+}

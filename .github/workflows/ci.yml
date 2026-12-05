@@ -85,6 +85,18 @@ jobs:
       - name: Scan PR commit range for secrets
         if: github.event_name == 'pull_request'
         run: '"$RUNNER_TEMP/gitleaks" detect --source . --log-opts="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}" --redact --no-banner'
+      - name: Validate agy-gateway-kit plugin JSON & sanitization
+        run: |
+          python3 -c '
+          import glob, json, re
+          for jf in glob.glob("plugins/agy-gateway-kit/*.json"):
+              json.load(open(jf, encoding="utf-8"))
+          bad = re.compile(r"(192\.168\.|10\.\d+\.\d+\.\d+|github_pat_|ghp_|plane_api_)")
+          for p in glob.glob("plugins/agy-gateway-kit/**/*", recursive=True):
+              if p.endswith((".json", ".md")):
+                  txt = open(p, encoding="utf-8").read()
+                  assert not bad.search(txt), f"Sanitization leak in {p}"
+          '
 
   cross-build:
     name: Cross-OS Build (${{ matrix.goos }}/${{ matrix.goarch }})

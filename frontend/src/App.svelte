@@ -345,6 +345,7 @@
   let slashModalOpen = $state(false);
   let slashCommands = $state<SlashCommandItem[]>([]);
   let toolHubOpen = $state(false);
+  let doctorOpen = $state(false);
   let unreadAlerts = $state(0);
   let hostManagerOpen = $state(false);
   let hostMenuOpen = $state(false);
@@ -1418,6 +1419,7 @@
   slashCommandCount={slashCommands.length}
   onOpenToolHub={() => (toolHubOpen = true)}
   toolhubEnabled={features.toolhub !== false}
+  onOpenDoctor={() => (doctorOpen = true)}
   onThemeChange={setTheme}
   onLockSession={handleLockSession}
   onAuthChanged={() => {
@@ -1432,6 +1434,12 @@
 {#if toolHubOpen}
   {#await import("./components/ToolHubModal.svelte") then { default: ToolHubModal }}
     <ToolHubModal bind:open={toolHubOpen} />
+  {/await}
+{/if}
+
+{#if doctorOpen}
+  {#await import("./components/DoctorModal.svelte") then { default: DoctorModal }}
+    <DoctorModal bind:open={doctorOpen} />
   {/await}
 {/if}
 

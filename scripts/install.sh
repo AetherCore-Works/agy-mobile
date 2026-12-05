@@ -6,14 +6,16 @@ PREFIX_BIN="${AGY_INSTALL_DIR:-$HOME/.local/bin}"
 AUTOSTART="false"
 START_NOW="false"
 SKIP_BUILD="false"
+WITH_MEMORY="false"
 
 for arg in "$@"; do
   case "$arg" in
     --autostart) AUTOSTART="true" ;;
     --start) START_NOW="true" ;;
     --skip-build) SKIP_BUILD="true" ;;
+    --with-memory) WITH_MEMORY="true" ;;
     *)
-      echo "Uso: $0 [--autostart] [--start] [--skip-build]"
+      echo "Uso: $0 [--autostart] [--start] [--skip-build] [--with-memory]"
       exit 1
       ;;
   esac
@@ -82,8 +84,15 @@ COCKPIT_TOKEN=$COCKPIT_TOK
 TTYD_WS_URL=ws://127.0.0.1:7681/terminal/ws
 AGY_BIN=$AGY_RESOLVED
 AGY_WORKSPACE=$REPO_DIR
+ENABLE_AI_MEMORY=$WITH_MEMORY
+$(if [[ "$WITH_MEMORY" == "true" ]]; then echo "AI_MEMORY_SERVER_URL=http://127.0.0.1:49374/mcp"; fi)
 EOF
   chmod 600 "$ENV_FILE"
+fi
+
+if [[ "$WITH_MEMORY" == "true" ]]; then
+  echo "    Sidecar ai-memory habilitado em .env (ENABLE_AI_MEMORY=true)."
+  echo "    Suba com: docker compose --profile memory up -d"
 fi
 
 echo "==> [4/4] Configurando auto-start (opcional)..."

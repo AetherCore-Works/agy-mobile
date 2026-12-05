@@ -2,6 +2,7 @@ param(
     [switch]$SkipBuild,
     [switch]$Start,
     [switch]$AutoStart,
+    [switch]$WithMemory,
     [int]$Port = 8088,
     [string]$WorkspaceDir = ""
 )
@@ -105,6 +106,8 @@ COCKPIT_TOKEN=$CockpitToken
 TTYD_WS_URL=ws://127.0.0.1:7681/terminal/ws
 AGY_BIN=$ResolvedAgyBin
 AGY_WORKSPACE=$WorkspaceDir
+ENABLE_AI_MEMORY=$(if ($WithMemory) { "true" } else { "false" })
+$(if ($WithMemory) { "AI_MEMORY_SERVER_URL=http://127.0.0.1:49374/mcp" } else { "" })
 "@
     Set-Content -Path $EnvFile -Value $defaultEnv -Encoding UTF8
 } else {
@@ -112,6 +115,10 @@ AGY_WORKSPACE=$WorkspaceDir
     if ($curEnv -and -not ($curEnv -match "(?m)^AGY_WORKSPACE=")) {
         Add-Content -Path $EnvFile -Value "`nAGY_WORKSPACE=$WorkspaceDir" -Encoding UTF8
     }
+}
+
+if ($WithMemory) {
+    Write-Host "    Sidecar ai-memory habilitado (ENABLE_AI_MEMORY=true). Suba o container com: docker compose --profile memory up -d" -ForegroundColor Cyan
 }
 
 $InstallGatewayExe = Join-Path $InstallBinDir "agy-gateway.exe"
