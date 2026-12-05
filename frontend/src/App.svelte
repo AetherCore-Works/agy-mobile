@@ -12,6 +12,7 @@
   import { Card } from "./lib/components/ui/card/index.js";
   import { Badge } from "./lib/components/ui/badge/index.js";
   import { Input } from "./lib/components/ui/input/index.js";
+  import { Kbd } from "./lib/components/ui/kbd/index.js";
   import {
     activateHost,
     approveEvolutionProposal,
@@ -330,6 +331,7 @@
 
   // Modals & Drawers
   let sidebarOpen = $state(false);
+  let globalSearchOpen = $state(false);
   let terminalOpen = $state(false);
   let outboxOpen = $state(false);
   let outboxFiles = $state<OutboxFile[]>([]);
@@ -765,7 +767,14 @@
 
 <svelte:window
   onkeydown={(e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") {
+      if (authEnabled && !authAuthenticated) return;
+      e.preventDefault();
+      globalSearchOpen = !globalSearchOpen;
+      return;
+    }
     if (e.key === "Escape") {
+      if (globalSearchOpen) globalSearchOpen = false;
       if (themeMenuOpen) themeMenuOpen = false;
       if (hostMenuOpen) hostMenuOpen = false;
       if (pendingDelete && !deletingChat) pendingDelete = null;
@@ -893,6 +902,19 @@
     </div>
 
     <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
+      <!-- Global FTS5 Search (Ctrl+K) -->
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        onclick={() => (globalSearchOpen = true)}
+        class="md:w-auto md:px-2 md:gap-1.5"
+        title="Buscar sessões no FTS5 (Ctrl+K)"
+        aria-label="Buscar sessões (Ctrl+K)"
+      >
+        <Icon name="search" size={15} />
+        <Kbd class="hidden md:inline-flex">Ctrl+K</Kbd>
+      </Button>
+
       <!-- AGY Deterministic Usage Pill & Popover -->
       <div class="relative">
         <button
@@ -1432,6 +1454,18 @@
     defaultModel = s.default_model;
   }}
 />
+
+{#if globalSearchOpen}
+  {#await import("./components/GlobalSearchModal.svelte") then { default: GlobalSearchModal }}
+    <GlobalSearchModal
+      bind:open={globalSearchOpen}
+      activeConvId={focusedConvId}
+      onSelectConversation={(id, title) => {
+        paneRefs[focusedTabId]?.loadConversation(id, title);
+      }}
+    />
+  {/await}
+{/if}
 
 {#if toolHubOpen}
   {#await import("./components/ToolHubModal.svelte") then { default: ToolHubModal }}

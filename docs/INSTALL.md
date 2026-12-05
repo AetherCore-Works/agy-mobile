@@ -135,7 +135,8 @@ O `Dockerfile` padrão faz *multi-stage build* em Go (`golang:bookworm` -> `debi
 ## 5. Mods Opcionais (Whisper STT, ntfy, ai-memory, Ollama)
 
 Variáveis de ambiente reconhecidas pelo `agy-gateway` (podem ser passadas via ambiente ou arquivo `.env` no mesmo diretório):
-- **Whisper (`POST /api/transcribe`):** defina `ENABLE_WHISPER=true` e `WHISPER_URL=http://127.0.0.1:8000` (apontando para um servidor compatível com `/v1/audio/transcriptions`, como `faster-whisper-server` / `speaches`).
+- **Whisper (`POST /api/transcribe`):** defina `ENABLE_WHISPER=true` e `WHISPER_URL=http://127.0.0.1:8000` (apontando para um servidor compatível com `/v1/audio/transcriptions`, como `faster-whisper-server` / `speaches`). Quando ativo, o botão de microfone na PWA entra em modo **Voz (PTT)** (*hold-to-talk* `>= 260ms`).
+- **Retenção & Limpeza TTL:** `RETENTION_DAYS=30`, `BRAIN_BACKUP_MAX_MB=512`, `AGY_BRAIN_DIR` e `BRAIN_BACKUPS_DIR` controlam a limpeza automática de backups e logs antigos (também repassados pelo `compose.yaml`).
 - **Ollama Local:** `ENABLE_OLLAMA=true` (padrão) e `OLLAMA_URL=http://127.0.0.1:11434`.
 - **Loop de Evolução Contínua (`AGYGATEWAY-23`):** `ENABLE_EVOLUTION=true` (padrão), `EVOLUTION_CRON="0 3 * * *"`, `OLLAMA_WORKER_BIN=ollama-worker`, `EVOLUTION_FASTPATH_MIN_HITS=3` e `AI_MEMORY_SERVER_URL=http://192.0.2.10:49374/mcp` (MCP `ai-memory` opcional para `memory_consolidate` / `memory_auto_improve`).
 - **Notificações Push (`ntfy`):** `ENABLE_NTFY=true` e `NTFY_TOPIC=<seu-topico>`.

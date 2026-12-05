@@ -53,8 +53,13 @@ Itens aprovados para planejamento e execução em ciclos futuros:
   - Montar `./ssh:/root/.ssh:ro` (com chave dedicada opcional) no serviço `agy-ttyd` do `compose.yaml` e suporte a flag `TTYD_AUTO_AUTH=true|false` (`scripts/ttyd-entrypoint.sh`) para abrir o shell remoto sem pedir senha no celular a cada sessão.
 - [x] **Seletor Multi-Host no Topo (`host_profiles` + `HostManagerModal`):**
   - Alternância dinâmica entre nós (`CachyCore` ↔ `Dell G15` ↔ `RPi` ↔ Windows) via `/api/hosts/{id}/activate` na barra superior da PWA. *(Pendente apenas integrar o seletor também ao `TerminalModal` / Cockpit).*
-- [x] **Code Splitting / Lazy-Loading do `@xterm/xterm` e Modais:**
-  - Carregar `TerminalModal` (e o motor `xterm.js`), `EvolutionModal`, `AutomationsModal`, `OutboxModal`, `OutboxPreviewModal`, `SlashCommandsModal`, `ShareModal` e `HostManagerModal` sob demanda via `import()`, mais `manualChunks` (`xterm`, `markdown`, `ui-vendor`) no `vite.config.ts`.
+- [x] **Code Splitting / Lazy-Loading do `@xterm/xterm` e Modais + Busca Global `Ctrl+K`:**
+  - Carregar `TerminalModal` (e o motor `xterm.js`), `GlobalSearchModal`, `EvolutionModal`, `AutomationsModal`, `OutboxModal`, `OutboxPreviewModal`, `SlashCommandsModal`, `ShareModal`, `ToolHubModal`, `DoctorModal`, `WorkspaceModal` e `HostManagerModal` sob demanda via `import()`, mais `manualChunks` (`xterm`, `markdown`, `ui-vendor`) no `vite.config.ts`.
+  - Busca global `Ctrl+K` / `Cmd+K` no índice SQLite FTS5 (`GET /api/conversations?q=...`) com filtro por engine (`Todas`, `AGY`, `Ollama`).
+- [x] **Whisper Push-to-Talk, Previews de Anexos (`/api/inbox`) & Retenção TTL (`AGYGATEWAY-16`):**
+  - Captura Push-to-Talk via `MediaRecorder` integrada a `POST /api/transcribe` quando `WHISPER_URL`/`ENABLE_WHISPER` está ativo.
+  - Rota `GET /api/inbox/{filename}` + persistência de anexos de entrada (`kind='inbox'` em `conversation_artifacts`) com previews inline nas bolhas do usuário.
+  - Retenção TTL (`RETENTION_DAYS`, `BRAIN_BACKUP_MAX_MB`) cobrindo `DataDir`, `AGY_BRAIN_DIR` e `BRAIN_BACKUPS_DIR`.
 - [x] **Timeline Visual de Tool Calls & Diffs no Chat:**
   - Adicionar um acordeão discreto e colapsável (`<details>`) nas respostas do agente exibindo as ferramentas executadas (`tool_timeline`), comandos rodados e duração sem poluir o texto principal.
 - [x] **CI & CD Completo (GitHub Actions + Self-Hosted Runner no Homelab):**

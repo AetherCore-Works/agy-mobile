@@ -61,6 +61,9 @@ func (s *stubDoctorRunner) CompactAGYConversation(context.Context, string) (stri
 	return "", nil
 }
 func (s *stubDoctorRunner) SaveToInbox(context.Context, string, string) (string, error) { return "", nil }
+func (s *stubDoctorRunner) OpenInboxFile(context.Context, string) (io.ReadCloser, func() error, error) {
+	return nil, nil, nil
+}
 func (s *stubDoctorRunner) ListOutbox(context.Context) ([]runner.OutboxFile, error)     { return nil, nil }
 func (s *stubDoctorRunner) OpenOutboxFile(context.Context, string) (io.ReadCloser, func() error, error) {
 	return nil, nil, nil

@@ -423,7 +423,7 @@
             type="text"
             bind:value={searchQuery}
             oninput={handleSearchInput}
-            placeholder="Buscar (FTS5)..."
+            placeholder="Buscar (FTS5 · Ctrl+K)..."
             class="pl-8 pr-2.5 rounded-full"
           />
         </div>

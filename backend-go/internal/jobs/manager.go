@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -51,6 +52,7 @@ type agyRunOptions struct {
 	sandbox        bool
 	additionalDirs []string
 	attachedFiles  []string
+	inputRecorded  bool
 }
 
 func normalizeEffort(raw *string) string {
@@ -412,6 +414,41 @@ func (m *Manager) detectNewOutboxFiles(ctx context.Context, before map[string]fl
 	return added
 }
 
+func extractAttachmentBasenames(files []string) []string {
+	if len(files) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(files))
+	names := make([]string, 0, len(files))
+	for _, raw := range files {
+		norm := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+		base := strings.TrimSpace(path.Base(norm))
+		if base == "" || base == "." || base == "/" || seen[base] {
+			continue
+		}
+		seen[base] = true
+		names = append(names, base)
+	}
+	return names
+}
+
+func (m *Manager) recordInputAttachmentsOnce(recorded *bool, convID, jobID, snippet string, files []string) {
+	if m == nil || m.store == nil || len(files) == 0 || strings.TrimSpace(convID) == "" {
+		return
+	}
+	if recorded != nil && *recorded {
+		return
+	}
+	names := extractAttachmentBasenames(files)
+	if len(names) == 0 {
+		return
+	}
+	_ = m.store.RecordConversationInputAttachments(convID, jobID, snippet, names)
+	if recorded != nil {
+		*recorded = true
+	}
+}
+
 func (m *Manager) collectAndRecordOutbox(ctx context.Context, convID, jobID, snippet string, before map[string]float64) []string {
 	newOutbox := m.detectNewOutboxFiles(ctx, before)
 	if len(newOutbox) > 0 && strings.TrimSpace(convID) != "" {
@@ -462,6 +499,10 @@ func (m *Manager) StartJob(ctx context.Context, req CreateRequest) (map[string]a
 	jobID := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	if _, err := m.store.CreateJob(jobID, convID, engine, selectedModel, permMode, userPrompt); err != nil {
 		return nil, err
+	}
+	inputRecorded := false
+	if convID != nil && *convID != "" && len(req.AttachedFiles) > 0 {
+		m.recordInputAttachmentsOnce(&inputRecorded, *convID, jobID, userPrompt, req.AttachedFiles)
 	}
 
 	slashCmd := extractSlashCommand(req, userPrompt)
@@ -522,6 +563,7 @@ func (m *Manager) StartJob(ctx context.Context, req CreateRequest) (map[string]a
 			sandbox:        req.Sandbox,
 			additionalDirs: sanitizeAdditionalDirs(req.AdditionalDirs),
 			attachedFiles:  req.AttachedFiles,
+			inputRecorded:  inputRecorded,
 		})
 	}
 
@@ -825,6 +867,7 @@ func (m *Manager) runAGYJob(ctx context.Context, jobID string, convID *string, o
 			if cid, ok := raw["conversation_id"].(string); ok && cid != "" {
 				currentConvID = cid
 				_ = m.store.UpdateJob(jobID, &currentConvID, nil, nil)
+				m.recordInputAttachmentsOnce(&opts.inputRecorded, currentConvID, jobID, opts.userPrompt, opts.attachedFiles)
 			}
 			m.emitEvent(jobID, "init", map[string]any{
 				"type":            "init",

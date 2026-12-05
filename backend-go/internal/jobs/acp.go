@@ -687,6 +687,7 @@ func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner,
 		if json.Unmarshal(sessRaw, &sessParsed) == nil && sessParsed.SessionID != "" {
 			currentConvID = sessParsed.SessionID
 			_ = m.store.UpdateJob(jobID, &currentConvID, nil, nil)
+			m.recordInputAttachmentsOnce(&opts.inputRecorded, currentConvID, jobID, opts.userPrompt, opts.attachedFiles)
 		}
 	}
 

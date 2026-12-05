@@ -38,6 +38,7 @@ export interface ToolTimelineEntry {
 export interface ChatMessage {
   role: 'user' | 'agent';
   content: string;
+  attached_files?: string[];
   outbox_files?: string[];
   tool_timeline?: ToolTimelineEntry[];
   job_id?: string;
@@ -232,6 +233,21 @@ export async function fetchOutbox(): Promise<OutboxFile[]> {
   const res = await fetch('/api/outbox');
   const data = await res.json();
   return data.files ?? [];
+}
+
+export function inboxFileUrl(name: string, inline = false): string {
+  const base = `/api/inbox/${encodeURIComponent(name)}`;
+  return inline ? `${base}?inline=1` : base;
+}
+
+const PREVIEW_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg']);
+
+export function classifyAttachmentKind(name: string): 'image' | 'pdf' | 'other' {
+  const idx = name.lastIndexOf('.');
+  const ext = idx >= 0 ? name.slice(idx).toLowerCase() : '';
+  if (PREVIEW_IMAGE_EXTS.has(ext)) return 'image';
+  if (ext === '.pdf') return 'pdf';
+  return 'other';
 }
 
 export function outboxFileUrl(name: string, inline = false): string {

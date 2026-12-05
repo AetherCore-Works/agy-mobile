@@ -987,12 +987,32 @@ func TestCustomSlashCommandsAndOutboxInlinePreview(t *testing.T) {
 		t.Fatalf("expected attachment disposition without ?inline=1, got %q", dlRec.Header().Get("Content-Disposition"))
 	}
 
-	// 3. Reloading conversation attaches recorded Outbox artifacts onto matching assistant message
+	// 3. Inbox inline serving vs attachment download
+	if err := os.WriteFile(filepath.Join(cfg.Dirs.InboxDir, "shot.png"), []byte("\x89PNG\r\n\x1a\ninboxpng"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inboxInlineRec := httptest.NewRecorder()
+	mux.ServeHTTP(inboxInlineRec, httptest.NewRequest(http.MethodGet, "/api/inbox/shot.png?inline=1", nil))
+	if inboxInlineRec.Code != http.StatusOK ||
+		inboxInlineRec.Header().Get("Content-Type") != "image/png" ||
+		!strings.HasPrefix(inboxInlineRec.Header().Get("Content-Disposition"), "inline;") {
+		t.Fatalf("unexpected inline inbox png headers: code=%d ct=%q cd=%q", inboxInlineRec.Code, inboxInlineRec.Header().Get("Content-Type"), inboxInlineRec.Header().Get("Content-Disposition"))
+	}
+	inboxDlRec := httptest.NewRecorder()
+	mux.ServeHTTP(inboxDlRec, httptest.NewRequest(http.MethodGet, "/api/inbox/shot.png", nil))
+	if !strings.HasPrefix(inboxDlRec.Header().Get("Content-Disposition"), "attachment;") {
+		t.Fatalf("expected attachment disposition for inbox without ?inline=1, got %q", inboxDlRec.Header().Get("Content-Disposition"))
+	}
+
+	// 4. Reloading conversation attaches recorded Inbox & Outbox artifacts onto matching messages
 	if err := store.EnsureLocalConversation("local-art-1", "Gráficos", "ollama:qwen3:8b"); err != nil {
 		t.Fatal(err)
 	}
 	_ = store.AppendLocalMessage("local-art-1", "user", "Gere o gráfico e o PDF")
 	_ = store.AppendLocalMessage("local-art-1", "assistant", "Aqui estão os arquivos: preview.png e doc.pdf")
+	if err := store.RecordConversationInputAttachments("local-art-1", "job-123", "Gere o gráfico e o PDF", []string{"shot.png", "notes.txt"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.RecordConversationArtifacts("local-art-1", "job-123", "Aqui estão os arquivos: preview.png", []string{"preview.png", "doc.pdf"}); err != nil {
 		t.Fatal(err)
 	}
@@ -1004,13 +1024,14 @@ func TestCustomSlashCommandsAndOutboxInlinePreview(t *testing.T) {
 	}
 	var convBody struct {
 		Messages []struct {
-			Role        string   `json:"role"`
-			OutboxFiles []string `json:"outbox_files"`
+			Role          string   `json:"role"`
+			AttachedFiles []string `json:"attached_files"`
+			OutboxFiles   []string `json:"outbox_files"`
 		} `json:"messages"`
 	}
 	_ = json.Unmarshal(convRec.Body.Bytes(), &convBody)
-	if len(convBody.Messages) != 2 || len(convBody.Messages[1].OutboxFiles) != 2 {
-		t.Fatalf("expected outbox_files attached on assistant message, got %+v", convBody.Messages)
+	if len(convBody.Messages) != 2 || len(convBody.Messages[0].AttachedFiles) != 2 || len(convBody.Messages[1].OutboxFiles) != 2 {
+		t.Fatalf("expected attached_files on user and outbox_files on assistant, got %+v", convBody.Messages)
 	}
 }
 
