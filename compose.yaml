@@ -30,6 +30,12 @@ services:
       - TELEGRAM_ALLOWED_CHAT_IDS=${TELEGRAM_ALLOWED_CHAT_IDS:-}
       - TELEGRAM_MODE=${TELEGRAM_MODE:-polling}
       - TELEGRAM_WEBHOOK_SECRET=${TELEGRAM_WEBHOOK_SECRET:-}
+      - HITL_APPROVAL_TIMEOUT_SEC=${HITL_APPROVAL_TIMEOUT_SEC:-30}
+      - ENABLE_TOOLHUB=${ENABLE_TOOLHUB:-true}
+      - TOOLHUB_LAN_ALLOWLIST=${TOOLHUB_LAN_ALLOWLIST:-}
+      - GATEWAY_MASTER_KEY=${GATEWAY_MASTER_KEY:-}
+      - ENABLE_AI_MEMORY=${ENABLE_AI_MEMORY:-false}
+      - AI_MEMORY_SERVER_URL=${AI_MEMORY_SERVER_URL:-}
 
   agy-ttyd:
     build:
@@ -63,3 +69,15 @@ services:
       - COCKPIT_ADDR=${COCKPIT_ADDR:-127.0.0.1:8099}
       - COCKPIT_ALLOW_POWER=${COCKPIT_ALLOW_POWER:-false}
       - COCKPIT_TOKEN=${COCKPIT_TOKEN:-}
+
+  ai-memory:
+    profiles: ["memory"]
+    image: ${AI_MEMORY_IMAGE:-ghcr.io/aethercore-works/ai-memory:latest}
+    container_name: agy-ai-memory
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./data/ai-memory:/data
+    environment:
+      - AI_MEMORY_PORT=${AI_MEMORY_PORT:-49374}
+      - AI_MEMORY_DATA_DIR=/data

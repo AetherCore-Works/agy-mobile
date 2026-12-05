@@ -16,6 +16,7 @@ import (
 
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/config"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/db"
+	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/memory"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/runner"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/toolhub"
 	"github.com/google/uuid"
@@ -106,10 +107,12 @@ type jobRunMeta struct {
 
 // Manager coordinates async job execution, cancellation, and SSE broadcast signals.
 type Manager struct {
-	cfg     config.GatewaySettings
-	store   *db.GatewayDB
-	runner  runner.Runner
-	toolhub *toolhub.Hub
+	cfg          config.GatewaySettings
+	store        *db.GatewayDB
+	runner       runner.Runner
+	toolhub      *toolhub.Hub
+	memStore     *memory.Store
+	extMemActive func(context.Context) bool
 
 	OnJobFinish func(JobFinishNotice)
 
@@ -137,6 +140,14 @@ func NewManager(cfg config.GatewaySettings, store *db.GatewayDB, r runner.Runner
 func (m *Manager) SetToolHub(h *toolhub.Hub) {
 	m.mu.Lock()
 	m.toolhub = h
+	m.mu.Unlock()
+}
+
+// SetMemoryFallback attaches the zero-setup SQLite FTS5 fallback memory store and overlap-deferral probe.
+func (m *Manager) SetMemoryFallback(ms *memory.Store, extActive func(context.Context) bool) {
+	m.mu.Lock()
+	m.memStore = ms
+	m.extMemActive = extActive
 	m.mu.Unlock()
 }
 
@@ -227,6 +238,15 @@ func (m *Manager) buildSystemContext(userPrompt string, attachedFiles []string, 
 				totalLen += len(item)
 			}
 			suffix.WriteString("]\n")
+		}
+	}
+	m.mu.Lock()
+	ms := m.memStore
+	extFn := m.extMemActive
+	m.mu.Unlock()
+	if ms != nil && (extFn == nil || !memory.ShouldDefer(extFn(context.Background()))) {
+		if memBlock := ms.BuildSystemContext("", 900); memBlock != "" {
+			suffix.WriteString(memBlock + "\n")
 		}
 	}
 	if len(attachedFiles) > 0 {
@@ -565,7 +585,15 @@ func (m *Manager) runOllamaJob(ctx context.Context, jobID, convID, userPrompt, a
 
 	m.emitEvent(jobID, "init", map[string]any{"type": "init", "conversation_id": convID, "model": selectedModel})
 
-	msgs := make([]map[string]any, 0, len(prior)+1)
+	msgs := make([]map[string]any, 0, len(prior)+2)
+	m.mu.Lock()
+	ms := m.memStore
+	m.mu.Unlock()
+	if ms != nil {
+		if memBlock := ms.BuildSystemContext("", 900); memBlock != "" {
+			msgs = append(msgs, map[string]any{"role": "system", "content": memBlock})
+		}
+	}
 	for _, p := range prior {
 		msgs = append(msgs, map[string]any{"role": p.Role, "content": p.Content})
 	}

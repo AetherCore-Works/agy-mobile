@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/memory"
 )
 
 const mcpProtocolVersion = "2025-03-26"
@@ -104,8 +106,40 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		writeMCPRPCResult(w, req.ID, map[string]any{})
 	case "tools/list":
+		tools := MCPMetaToolDefinitions()
+		if h.memStore != nil && (h.extMemActive == nil || !memory.ShouldDefer(h.extMemActive(r.Context()))) {
+			tools = append(tools,
+				map[string]any{
+					"name":        "memory_search",
+					"description": "Search zero-setup Gateway SQLite FTS5 memory notes (active when external ai-memory is absent).",
+					"inputSchema": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"query":   map[string]any{"type": "string"},
+							"project": map[string]any{"type": "string"},
+							"limit":   map[string]any{"type": "integer"},
+						},
+					},
+				},
+				map[string]any{
+					"name":        "memory_save",
+					"description": "Save a lightweight memory note in Gateway SQLite FTS5.",
+					"inputSchema": map[string]any{
+						"type":     "object",
+						"required": []string{"title", "content"},
+						"properties": map[string]any{
+							"title":   map[string]any{"type": "string"},
+							"content": map[string]any{"type": "string"},
+							"project": map[string]any{"type": "string"},
+							"tags":    map[string]any{"type": "string"},
+							"pinned":  map[string]any{"type": "boolean"},
+						},
+					},
+				},
+			)
+		}
 		writeMCPRPCResult(w, req.ID, map[string]any{
-			"tools": MCPMetaToolDefinitions(),
+			"tools": tools,
 		})
 	case "tools/call":
 		var params struct {
@@ -177,6 +211,45 @@ func (h *Hub) ExecuteMetaToolContext(ctx context.Context, name string, args map[
 		}
 		raw, _ := json.MarshalIndent(res, "", "  ")
 		return string(raw), res.HTTPStatus >= 400
+
+	case "memory_search":
+		if h.memStore == nil {
+			return "memória leve desabilitada", true
+		}
+		q, _ := args["query"].(string)
+		proj, _ := args["project"].(string)
+		limit := 10
+		if v, ok := args["limit"].(float64); ok && v > 0 {
+			limit = int(v)
+		}
+		notes, err := h.memStore.SearchNotes(q, proj, limit)
+		if err != nil {
+			return err.Error(), true
+		}
+		raw, _ := json.MarshalIndent(notes, "", "  ")
+		return string(raw), false
+
+	case "memory_save":
+		if h.memStore == nil {
+			return "memória leve desabilitada", true
+		}
+		title, _ := args["title"].(string)
+		content, _ := args["content"].(string)
+		proj, _ := args["project"].(string)
+		tags, _ := args["tags"].(string)
+		pinned, _ := args["pinned"].(bool)
+		note, err := h.memStore.SaveNote(memory.NoteInput{
+			Project: proj,
+			Title:   title,
+			Content: content,
+			Tags:    tags,
+			Pinned:  pinned,
+		})
+		if err != nil {
+			return err.Error(), true
+		}
+		raw, _ := json.MarshalIndent(note, "", "  ")
+		return string(raw), false
 
 	default:
 		return fmt.Sprintf("meta-tool desconhecida: %s", name), true

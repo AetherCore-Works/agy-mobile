@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/memory"
 	"github.com/google/uuid"
 )
 
@@ -26,11 +27,13 @@ var pathParamPattern = regexp.MustCompile(`\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
 // HubConfig configures the central Tool Hub runtime.
 type HubConfig struct {
-	ManualsDir       string
-	LANAllowlist     []string
-	MasterKey        string
-	ApprovalTimeout  func() int
-	OnApprovalNeeded func(PendingApproval)
+	ManualsDir             string
+	LANAllowlist           []string
+	MasterKey              string
+	ApprovalTimeout        func() int
+	OnApprovalNeeded       func(PendingApproval)
+	MemoryStore            *memory.Store
+	ExternalAIMemoryActive func(context.Context) bool
 }
 
 type approvalWaiter struct {
@@ -53,6 +56,8 @@ type Hub struct {
 	lanAllowlist    []string
 	approvalTimeout func() int
 	onNotify        func(PendingApproval)
+	memStore        *memory.Store
+	extMemActive    func(context.Context) bool
 
 	mu      sync.Mutex
 	pending map[string]*approvalWaiter
@@ -74,6 +79,8 @@ func NewHub(sqlDB *sql.DB, cfg HubConfig) (*Hub, error) {
 		lanAllowlist:    append([]string(nil), cfg.LANAllowlist...),
 		approvalTimeout: cfg.ApprovalTimeout,
 		onNotify:        cfg.OnApprovalNeeded,
+		memStore:        cfg.MemoryStore,
+		extMemActive:    cfg.ExternalAIMemoryActive,
 		pending:         map[string]*approvalWaiter{},
 	}, nil
 }

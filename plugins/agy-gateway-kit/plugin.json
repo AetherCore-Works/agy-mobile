@@ -1,0 +1,15 @@
+{
+  "name": "agy-gateway-kit",
+  "version": "1.0.0",
+  "description": "Sanitized core agent kit for AGY Mobile Gateway: Outbox delivery contract, HITL safety rules, Tool Hub MCP integration, and host diagnostics.",
+  "author": {
+    "name": "AetherCore Works"
+  },
+  "keywords": [
+    "agy-gateway",
+    "mobile",
+    "toolhub",
+    "outbox",
+    "hitl"
+  ]
+}

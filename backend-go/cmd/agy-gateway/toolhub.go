@@ -14,18 +14,26 @@ import (
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/automation"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/config"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/db"
+	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/doctor"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/jobs"
+	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/memory"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/toolhub"
 )
 
-func initToolHub(cfg config.GatewaySettings, store *db.GatewayDB, mgr *jobs.Manager, notifier *automation.Notifier) *toolhub.Hub {
+func initToolHub(cfg config.GatewaySettings, store *db.GatewayDB, mgr *jobs.Manager, notifier *automation.Notifier, memStore *memory.Store, docSvc *doctor.Service) *toolhub.Hub {
 	if !cfg.ToolHubEnabled || store == nil || store.RawDB() == nil {
 		return nil
 	}
+	var extFn func(context.Context) bool
+	if docSvc != nil {
+		extFn = docSvc.IsExternalAIMemoryActive
+	}
 	hub, err := toolhub.NewHub(store.RawDB(), toolhub.HubConfig{
-		ManualsDir:   cfg.ToolHubManualsDir,
-		LANAllowlist: cfg.ToolHubLANAllowlist,
-		MasterKey:    cfg.GatewayMasterKey,
+		ManualsDir:             cfg.ToolHubManualsDir,
+		LANAllowlist:           cfg.ToolHubLANAllowlist,
+		MasterKey:              cfg.GatewayMasterKey,
+		MemoryStore:            memStore,
+		ExternalAIMemoryActive: extFn,
 		ApprovalTimeout: func() int {
 			if v, ok := store.GetSettingInt("hitl_approval_timeout_sec"); ok && v > 0 {
 				return v

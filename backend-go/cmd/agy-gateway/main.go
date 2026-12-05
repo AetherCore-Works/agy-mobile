@@ -31,8 +31,10 @@ import (
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/botbridge"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/config"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/db"
+	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/doctor"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/evolution"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/jobs"
+	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/memory"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/runner"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/web"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/wol"
@@ -292,6 +294,14 @@ func buildAppMuxWithAuth(
 	authMgr *auth.Manager,
 ) *http.ServeMux {
 	syncActiveHostRunner(cfg, store, r)
+	var memStore *memory.Store
+	if store != nil && store.RawDB() != nil {
+		memStore, _ = memory.NewStore(store.RawDB())
+	}
+	docSvc := doctor.NewService(cfg, r, memStore)
+	if mgr != nil && memStore != nil {
+		mgr.SetMemoryFallback(memStore, docSvc.IsExternalAIMemoryActive)
+	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, req *http.Request) {
@@ -654,6 +664,7 @@ func buildAppMuxWithAuth(
 		cachedUsage = nil
 		cachedUsageExp = time.Time{}
 		usageMu.Unlock()
+		docSvc.InvalidateCache()
 
 		hosts, _ := store.ListHostProfiles()
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -1758,9 +1769,10 @@ func buildAppMuxWithAuth(
 	if evo != nil {
 		registerEvolutionRoutes(mux, store, evo)
 	}
-	if hub := initToolHub(cfg, store, mgr, notifier); hub != nil {
+	if hub := initToolHub(cfg, store, mgr, notifier, memStore, docSvc); hub != nil {
 		registerToolHubRoutes(mux, hub)
 	}
+	registerDoctorAndMemoryRoutes(mux, docSvc, memStore)
 
 	web.RegisterRoutes(mux, web.StaticFS())
 	return mux

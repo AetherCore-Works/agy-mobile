@@ -1248,3 +1248,25 @@ func TestToolHubAPIAndMCPEndpoint(t *testing.T) {
 		t.Fatalf("POST /mcp status=%d body=%s", mcpRec.Code, mcpRec.Body.String())
 	}
 }
+
+func TestDoctorAndMemoryFallbackAPI(t *testing.T) {
+	mux, _, _ := newTestServer(t)
+
+	docRec := httptest.NewRecorder()
+	mux.ServeHTTP(docRec, httptest.NewRequest(http.MethodGet, "/api/doctor?refresh=1", nil))
+	if docRec.Code != http.StatusOK || !strings.Contains(docRec.Body.String(), `"fallback_memory_active":`) {
+		t.Fatalf("GET /api/doctor status=%d body=%s", docRec.Code, docRec.Body.String())
+	}
+
+	saveRec := httptest.NewRecorder()
+	mux.ServeHTTP(saveRec, httptest.NewRequest(http.MethodPost, "/api/memory/notes", strings.NewReader(`{"project":"demo","title":"Host Note","content":"Prefer key auth","tags":"ssh","pinned":true}`)))
+	if saveRec.Code != http.StatusOK || !strings.Contains(saveRec.Body.String(), "Host Note") {
+		t.Fatalf("POST /api/memory/notes status=%d body=%s", saveRec.Code, saveRec.Body.String())
+	}
+
+	listRec := httptest.NewRecorder()
+	mux.ServeHTTP(listRec, httptest.NewRequest(http.MethodGet, "/api/memory/notes?q=Prefer", nil))
+	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), "Host Note") {
+		t.Fatalf("GET /api/memory/notes status=%d body=%s", listRec.Code, listRec.Body.String())
+	}
+}
