@@ -3,6 +3,7 @@ param(
     [switch]$Start,
     [switch]$AutoStart,
     [switch]$WithMemory,
+    [switch]$WithWebhooks,
     [int]$Port = 8088,
     [string]$WorkspaceDir = ""
 )
@@ -88,10 +89,37 @@ if (-not (Test-Path $ResolvedAgyBin)) {
     if ($cmdAgy) { $ResolvedAgyBin = $cmdAgy.Source } else { $ResolvedAgyBin = "agy" }
 }
 
-if (-not (Test-Path $EnvFile)) {
+function New-RandomHexSecret {
     $rngBytes = New-Object byte[] 24
     [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($rngBytes)
-    $CockpitToken = ([System.BitConverter]::ToString($rngBytes) -replace "-", "").ToLowerInvariant()
+    return ([System.BitConverter]::ToString($rngBytes) -replace "-", "").ToLowerInvariant()
+}
+
+function Set-DotEnvKeys([string]$Path, [hashtable]$Updates) {
+    $lines = if (Test-Path $Path) { @(Get-Content $Path -Encoding UTF8) } else { @() }
+    foreach ($entry in $Updates.GetEnumerator()) {
+        $key = [string]$entry.Key
+        $val = [string]$entry.Value
+        $found = $false
+        $lines = @(foreach ($line in $lines) {
+            if ($line -match "^\s*$([regex]::Escape($key))\s*=") {
+                $found = $true
+                "$key=$val"
+            } else {
+                $line
+            }
+        })
+        if (-not $found) {
+            $lines += "$key=$val"
+        }
+    }
+    $content = ($lines -join "`r`n").TrimEnd() + "`r`n"
+    [System.IO.File]::WriteAllText($Path, $content, [System.Text.UTF8Encoding]::new($false))
+}
+
+if (-not (Test-Path $EnvFile)) {
+    $CockpitToken = New-RandomHexSecret
+    $WebhookSecret = if ($WithWebhooks) { New-RandomHexSecret } else { "" }
     $defaultEnv = @"
 GATEWAY_MODE=standalone
 PORT=$Port
@@ -106,15 +134,31 @@ COCKPIT_TOKEN=$CockpitToken
 TTYD_WS_URL=ws://127.0.0.1:7681/terminal/ws
 AGY_BIN=$ResolvedAgyBin
 AGY_WORKSPACE=$WorkspaceDir
+ENABLE_WEBHOOKS=$(if ($WithWebhooks) { "true" } else { "false" })
+$(if ($WithWebhooks) { "WEBHOOK_SECRET=$WebhookSecret" } else { "# WEBHOOK_SECRET=" })
 ENABLE_AI_MEMORY=$(if ($WithMemory) { "true" } else { "false" })
 $(if ($WithMemory) { "AI_MEMORY_SERVER_URL=http://127.0.0.1:49374/mcp" } else { "" })
 "@
-    Set-Content -Path $EnvFile -Value $defaultEnv -Encoding UTF8
+    [System.IO.File]::WriteAllText($EnvFile, ($defaultEnv.TrimEnd() + "`r`n"), [System.Text.UTF8Encoding]::new($false))
 } else {
     $curEnv = Get-Content $EnvFile -Raw -ErrorAction SilentlyContinue
-    if ($curEnv -and -not ($curEnv -match "(?m)^AGY_WORKSPACE=")) {
-        Add-Content -Path $EnvFile -Value "`nAGY_WORKSPACE=$WorkspaceDir" -Encoding UTF8
+    $updates = @{}
+    if (-not ($curEnv -match "(?m)^\s*AGY_WORKSPACE=")) {
+        $updates["AGY_WORKSPACE"] = $WorkspaceDir
     }
+    if ($WithWebhooks) {
+        $updates["ENABLE_WEBHOOKS"] = "true"
+        if (-not ($curEnv -match "(?m)^\s*WEBHOOK_SECRET=\S+")) {
+            $updates["WEBHOOK_SECRET"] = New-RandomHexSecret
+        }
+    }
+    if ($updates.Count -gt 0) {
+        Set-DotEnvKeys -Path $EnvFile -Updates $updates
+    }
+}
+
+if ($WithWebhooks) {
+    Write-Host "    Webhooks ativados em $EnvFile (ENABLE_WEBHOOKS=true). Copie WEBHOOK_SECRET para AGY_GATEWAY_SECRET no Aegys Bot." -ForegroundColor Cyan
 }
 
 if ($WithMemory) {
