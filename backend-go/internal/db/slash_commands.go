@@ -267,9 +267,22 @@ func (g *GatewayDB) DeleteSlashCommand(id string) (bool, error) {
 
 // RecordConversationArtifacts persists Outbox files produced during an assistant turn.
 func (g *GatewayDB) RecordConversationArtifacts(convID, jobID, snippet string, filenames []string) error {
+	return g.recordConversationFiles(convID, jobID, "outbox", snippet, filenames)
+}
+
+// RecordConversationInputAttachments persists user Inbox files attached to a prompt turn.
+func (g *GatewayDB) RecordConversationInputAttachments(convID, jobID, snippet string, filenames []string) error {
+	return g.recordConversationFiles(convID, jobID, "inbox", snippet, filenames)
+}
+
+func (g *GatewayDB) recordConversationFiles(convID, jobID, kind, snippet string, filenames []string) error {
 	cleanConv := strings.TrimSpace(convID)
 	if cleanConv == "" || len(filenames) == 0 {
 		return nil
+	}
+	cleanKind := strings.TrimSpace(kind)
+	if cleanKind != "inbox" {
+		cleanKind = "outbox"
 	}
 	seen := map[string]bool{}
 	cleanNames := make([]string, 0, len(filenames))
@@ -292,14 +305,14 @@ func (g *GatewayDB) RecordConversationArtifacts(convID, jobID, snippet string, f
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	_, err = g.sql.Exec(
-		`INSERT INTO conversation_artifacts (conv_id, job_id, filenames_json, snippet, created_at)
-		 VALUES (?, ?, ?, ?, ?)`,
-		cleanConv, jobID, string(rawJSON), cleanSnippet, utcNow(),
+		`INSERT INTO conversation_artifacts (conv_id, job_id, kind, filenames_json, snippet, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		cleanConv, jobID, cleanKind, string(rawJSON), cleanSnippet, utcNow(),
 	)
 	return err
 }
 
-// ListConversationArtifacts returns Outbox artifacts recorded for a conversation in chronological order.
+// ListConversationArtifacts returns recorded Inbox/Outbox artifacts for a conversation in chronological order.
 func (g *GatewayDB) ListConversationArtifacts(convID string) ([]ConversationArtifact, error) {
 	cleanConv := strings.TrimSpace(convID)
 	if cleanConv == "" {
@@ -309,7 +322,7 @@ func (g *GatewayDB) ListConversationArtifacts(convID string) ([]ConversationArti
 	defer g.mu.Unlock()
 
 	rows, err := g.sql.Query(
-		`SELECT id, conv_id, job_id, filenames_json, snippet, created_at
+		`SELECT id, conv_id, job_id, COALESCE(kind, 'outbox'), filenames_json, snippet, created_at
 		 FROM conversation_artifacts
 		 WHERE conv_id = ?
 		 ORDER BY id ASC`,
@@ -324,7 +337,7 @@ func (g *GatewayDB) ListConversationArtifacts(convID string) ([]ConversationArti
 	for rows.Next() {
 		var item ConversationArtifact
 		var rawJSON string
-		if err := rows.Scan(&item.ID, &item.ConvID, &item.JobID, &rawJSON, &item.Snippet, &item.CreatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.ConvID, &item.JobID, &item.Kind, &rawJSON, &item.Snippet, &item.CreatedAt); err != nil {
 			return nil, err
 		}
 		if json.Unmarshal([]byte(rawJSON), &item.Filenames) != nil {

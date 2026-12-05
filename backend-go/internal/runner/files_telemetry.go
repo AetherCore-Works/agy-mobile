@@ -68,13 +68,21 @@ func (r *LocalRunner) ListOutbox(_ context.Context) ([]OutboxFile, error) {
 	return out, nil
 }
 
-func (r *LocalRunner) OpenOutboxFile(_ context.Context, filename string) (io.ReadCloser, func() error, error) {
-	p := filepath.Join(r.cfg.Dirs.OutboxDir, filename)
+func openLocalDirFile(dir, filename string) (io.ReadCloser, func() error, error) {
+	p := filepath.Join(dir, filename)
 	f, err := os.Open(p)
 	if err != nil {
 		return nil, nil, err
 	}
 	return f, f.Close, nil
+}
+
+func (r *LocalRunner) OpenInboxFile(_ context.Context, filename string) (io.ReadCloser, func() error, error) {
+	return openLocalDirFile(r.cfg.Dirs.InboxDir, filename)
+}
+
+func (r *LocalRunner) OpenOutboxFile(_ context.Context, filename string) (io.ReadCloser, func() error, error) {
+	return openLocalDirFile(r.cfg.Dirs.OutboxDir, filename)
 }
 
 func (r *LocalRunner) DeleteOutboxFile(_ context.Context, filename string) error {
@@ -216,9 +224,8 @@ func (r *SSHRunner) ListOutbox(ctx context.Context) ([]OutboxFile, error) {
 	return files, nil
 }
 
-func (r *SSHRunner) OpenOutboxFile(ctx context.Context, filename string) (io.ReadCloser, func() error, error) {
-	t := r.resolveTarget(ctx)
-	remotePath := fmt.Sprintf("%s/%s", strings.TrimRight(t.outboxDir, "/\\"), filename)
+func (r *SSHRunner) openSSHDirFile(ctx context.Context, t sshTarget, dir, filename string) (io.ReadCloser, func() error, error) {
+	remotePath := fmt.Sprintf("%s/%s", strings.TrimRight(dir, "/\\"), filename)
 	var cmdStr string
 	if t.osName == "windows" {
 		cmdStr = "cmd /c type " + `"` + strings.ReplaceAll(remotePath, "/", `\`) + `"`
@@ -235,6 +242,16 @@ func (r *SSHRunner) OpenOutboxFile(ctx context.Context, filename string) (io.Rea
 		return nil, nil, err
 	}
 	return stdout, cmd.Wait, nil
+}
+
+func (r *SSHRunner) OpenInboxFile(ctx context.Context, filename string) (io.ReadCloser, func() error, error) {
+	t := r.resolveTarget(ctx)
+	return r.openSSHDirFile(ctx, t, t.inboxDir, filename)
+}
+
+func (r *SSHRunner) OpenOutboxFile(ctx context.Context, filename string) (io.ReadCloser, func() error, error) {
+	t := r.resolveTarget(ctx)
+	return r.openSSHDirFile(ctx, t, t.outboxDir, filename)
 }
 
 func (r *SSHRunner) DeleteOutboxFile(ctx context.Context, filename string) error {

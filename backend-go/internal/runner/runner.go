@@ -49,10 +49,11 @@ type ConversationSummary struct {
 
 // ConversationMessage represents one message in a conversation transcript.
 type ConversationMessage struct {
-	Role        string   `json:"role"`
-	Content     string   `json:"content"`
-	Timestamp   string   `json:"timestamp,omitempty"`
-	OutboxFiles []string `json:"outbox_files,omitempty"`
+	Role          string   `json:"role"`
+	Content       string   `json:"content"`
+	Timestamp     string   `json:"timestamp,omitempty"`
+	AttachedFiles []string `json:"attached_files,omitempty"`
+	OutboxFiles   []string `json:"outbox_files,omitempty"`
 }
 
 // ConversationDetail mirrors /api/conversations/{id}.
@@ -154,6 +155,7 @@ type Runner interface {
 	GetAGYUsage(ctx context.Context) (*UsageReport, error)
 	CompactAGYConversation(ctx context.Context, convID string) (string, error)
 	SaveToInbox(ctx context.Context, localTmpPath, cleanName string) (string, error)
+	OpenInboxFile(ctx context.Context, filename string) (io.ReadCloser, func() error, error)
 	ListOutbox(ctx context.Context) ([]OutboxFile, error)
 	OpenOutboxFile(ctx context.Context, filename string) (io.ReadCloser, func() error, error)
 	DeleteOutboxFile(ctx context.Context, filename string) error

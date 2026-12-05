@@ -1363,13 +1363,21 @@ func buildAppMuxWithAuth(
 		writeJSON(w, http.StatusOK, map[string]any{"files": files})
 	})
 
-	mux.HandleFunc("GET /api/outbox/{filename}", func(w http.ResponseWriter, req *http.Request) {
+	serveRunnerMediaFile := func(
+		w http.ResponseWriter,
+		req *http.Request,
+		openFn func(context.Context, string) (io.ReadCloser, func() error, error),
+	) {
 		cleanName := sanitizeFilename(req.PathValue("filename"))
+		if cleanName == "" || cleanName == "." || cleanName == ".." {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "Nome de arquivo inválido"})
+			return
+		}
 		if !r.CheckOnline(req.Context(), 1500*time.Millisecond) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "Host offline"})
 			return
 		}
-		rc, closeFn, err := r.OpenOutboxFile(req.Context(), cleanName)
+		rc, closeFn, err := openFn(req.Context(), cleanName)
 		if err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]string{"detail": "Arquivo não encontrado"})
 			return
@@ -1407,6 +1415,14 @@ func buildAppMuxWithAuth(
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, cleanName))
 		}
 		_, _ = io.Copy(w, rc)
+	}
+
+	mux.HandleFunc("GET /api/inbox/{filename}", func(w http.ResponseWriter, req *http.Request) {
+		serveRunnerMediaFile(w, req, r.OpenInboxFile)
+	})
+
+	mux.HandleFunc("GET /api/outbox/{filename}", func(w http.ResponseWriter, req *http.Request) {
+		serveRunnerMediaFile(w, req, r.OpenOutboxFile)
 	})
 
 	mux.HandleFunc("DELETE /api/outbox/{filename}", func(w http.ResponseWriter, req *http.Request) {
