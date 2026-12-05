@@ -621,6 +621,7 @@ func TestWebhooksAndBotBridgeEndpoints(t *testing.T) {
 		"ENABLE_WEBHOOKS":          "true",
 		"WEBHOOK_SECRET":           "siri-secret-123",
 		"ENABLE_WHATSAPP_BOT":      "true",
+		"WHATSAPP_WEBHOOK_SECRET":  "wa-secret-456",
 		"EVOLUTION_API_URL":        evoSrv.URL,
 		"EVOLUTION_INSTANCE":       "aegys",
 		"WHATSAPP_ALLOWED_NUMBERS": "5500999990000",
@@ -652,8 +653,11 @@ func TestWebhooksAndBotBridgeEndpoints(t *testing.T) {
 		t.Fatalf("unexpected webhook wait response: status=%d body=%+v", okResp.StatusCode, whBody)
 	}
 
-	// 3. WhatsApp ignores group and accepts allowed DM
-	grpResp, _ := http.Post(ts.URL+"/api/bot/whatsapp/webhook", "application/json", strings.NewReader(`{"data":{"key":{"remoteJid":"120363@g.us","fromMe":false},"message":{"conversation":"oi"}}}`))
+	// 3. WhatsApp ignores group and accepts allowed DM (requires X-Webhook-Secret)
+	grpReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/bot/whatsapp/webhook", strings.NewReader(`{"data":{"key":{"remoteJid":"120363@g.us","fromMe":false},"message":{"conversation":"oi"}}}`))
+	grpReq.Header.Set("Content-Type", "application/json")
+	grpReq.Header.Set("X-Webhook-Secret", "wa-secret-456")
+	grpResp, _ := http.DefaultClient.Do(grpReq)
 	var grpBody map[string]any
 	_ = json.NewDecoder(grpResp.Body).Decode(&grpBody)
 	_ = grpResp.Body.Close()
@@ -661,7 +665,10 @@ func TestWebhooksAndBotBridgeEndpoints(t *testing.T) {
 		t.Fatalf("expected group whatsapp message to be ignored, got %+v", grpBody)
 	}
 
-	waResp, _ := http.Post(ts.URL+"/api/bot/whatsapp/webhook", "application/json", strings.NewReader(`{"data":{"key":{"remoteJid":"5500999990000@s.whatsapp.net","fromMe":false},"message":{"conversation":"resuma"}}}`))
+	waReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/bot/whatsapp/webhook", strings.NewReader(`{"data":{"key":{"remoteJid":"5500999990000@s.whatsapp.net","fromMe":false},"message":{"conversation":"resuma"}}}`))
+	waReq.Header.Set("Content-Type", "application/json")
+	waReq.Header.Set("X-Webhook-Secret", "wa-secret-456")
+	waResp, _ := http.DefaultClient.Do(waReq)
 	_ = waResp.Body.Close()
 	if waResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on allowed whatsapp webhook, got %d", waResp.StatusCode)

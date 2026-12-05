@@ -119,7 +119,7 @@ func (h *Hub) inspectManualConfig(m Manual) (configured bool, missing []string) 
 		if s == "" {
 			return
 		}
-		_, _, miss := ResolvePlaceholders(s, os.LookupEnv, h.lookupSecret)
+		_, _, miss := ResolvePlaceholders(s, SafeEnvLookup, h.lookupSecret)
 		for _, k := range miss {
 			if !seen[k] {
 				seen[k] = true
@@ -434,19 +434,19 @@ func (h *Hub) CallTool(ctx context.Context, req CallRequest) (*CallResult, error
 
 	var secrets []string
 	var missing []string
-	baseURL, s0, m0 := ResolvePlaceholders(sm.Manual.BaseURL, os.LookupEnv, h.lookupSecret)
+	baseURL, s0, m0 := ResolvePlaceholders(sm.Manual.BaseURL, SafeEnvLookup, h.lookupSecret)
 	secrets = append(secrets, s0...)
 	missing = append(missing, m0...)
-	authToken, s1, m1 := ResolvePlaceholders(sm.Manual.Auth.Token, os.LookupEnv, h.lookupSecret)
+	authToken, s1, m1 := ResolvePlaceholders(sm.Manual.Auth.Token, SafeEnvLookup, h.lookupSecret)
 	secrets = append(secrets, s1...)
 	missing = append(missing, m1...)
-	authValue, s2, m2 := ResolvePlaceholders(sm.Manual.Auth.Value, os.LookupEnv, h.lookupSecret)
+	authValue, s2, m2 := ResolvePlaceholders(sm.Manual.Auth.Value, SafeEnvLookup, h.lookupSecret)
 	secrets = append(secrets, s2...)
 	missing = append(missing, m2...)
 
 	resolvedHeaders := map[string]string{}
 	for hk, hv := range sm.Manual.Headers {
-		rv, sh, mh := ResolvePlaceholders(hv, os.LookupEnv, h.lookupSecret)
+		rv, sh, mh := ResolvePlaceholders(hv, SafeEnvLookup, h.lookupSecret)
 		secrets = append(secrets, sh...)
 		missing = append(missing, mh...)
 		resolvedHeaders[hk] = rv

@@ -8,6 +8,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"net/url"
+	"os"
 	"regexp"
 	"strings"
 )
@@ -15,7 +17,49 @@ import (
 var (
 	placeholderPattern = regexp.MustCompile(`\$\{(SECRET:)?([A-Za-z_][A-Za-z0-9_]*)\}`)
 	ErrVaultDisabled   = errors.New("GATEWAY_MASTER_KEY não configurada; cofre de segredos indisponível")
+
+	blockedEnvTokens = []string{
+		"GATEWAY_", "WEBHOOK_", "AUTH_", "MASTER_KEY", "TELEGRAM_", "WHATSAPP_",
+		"DISCORD_", "COCKPIT_", "SSH_", "TTYD_", "SECRET", "TOKEN", "KEY",
+		"PASS", "PWD", "COOKIE", "CREDENTIAL", "PRIVATE", "AWS_", "GOOGLE_",
+		"OPENAI_", "ANTHROPIC_", "GEMINI_", "GITHUB_", "GH_", "DATABASE_", "DB_",
+	}
 )
+
+// IsSafeToolHubEnvVar reports whether an environment variable name is permitted for
+// non-secret Tool Hub template expansion. Only TOOLHUB_ENV_* and safe *_BASE_URL
+// variables are allowed; internal gateway secrets and credentials are always blocked.
+func IsSafeToolHubEnvVar(name string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(name))
+	if upper == "" {
+		return false
+	}
+	for _, blocked := range blockedEnvTokens {
+		if strings.Contains(upper, blocked) {
+			return false
+		}
+	}
+	return strings.HasPrefix(upper, "TOOLHUB_ENV_") || strings.HasSuffix(upper, "_BASE_URL")
+}
+
+// SafeEnvLookup resolves only explicitly allowlisted non-secret environment variables
+// for Tool Hub templates, preventing exfiltration of internal process secrets.
+func SafeEnvLookup(name string) (string, bool) {
+	if !IsSafeToolHubEnvVar(name) {
+		return "", false
+	}
+	return os.LookupEnv(name)
+}
+
+// VaultKeyWarning returns a non-empty warning message when a configured master key
+// has weak length (<32 characters).
+func VaultKeyWarning(masterKey string) string {
+	trimmed := strings.TrimSpace(masterKey)
+	if trimmed != "" && len(trimmed) < 32 {
+		return "GATEWAY_MASTER_KEY curta (<32 caracteres); use pelo menos 32 bytes aleatórios de alta entropia"
+	}
+	return ""
+}
 
 // Vault provides AES-256-GCM encryption for stored Tool Hub secrets.
 type Vault struct {
@@ -138,7 +182,8 @@ func ResolvePlaceholders(
 	return out, secrets, missing
 }
 
-// RedactSecrets replaces any resolved secret values (>=4 chars) in text with <REDACTED>.
+// RedactSecrets replaces any resolved secret values (>=4 chars) and their common
+// URL/Base64 encodings in text with <REDACTED>.
 func RedactSecrets(text string, secrets []string) string {
 	if text == "" || len(secrets) == 0 {
 		return text
@@ -148,7 +193,18 @@ func RedactSecrets(text string, secrets []string) string {
 		if len(s) < 4 {
 			continue
 		}
-		out = strings.ReplaceAll(out, s, "<REDACTED>")
+		variants := []string{
+			s,
+			url.QueryEscape(s),
+			url.PathEscape(s),
+			base64.StdEncoding.EncodeToString([]byte(s)),
+			base64.RawStdEncoding.EncodeToString([]byte(s)),
+		}
+		for _, v := range variants {
+			if len(v) >= 4 {
+				out = strings.ReplaceAll(out, v, "<REDACTED>")
+			}
+		}
 	}
 	return out
 }
