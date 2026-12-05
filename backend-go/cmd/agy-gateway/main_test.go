@@ -1270,3 +1270,25 @@ func TestDoctorAndMemoryFallbackAPI(t *testing.T) {
 		t.Fatalf("GET /api/memory/notes status=%d body=%s", listRec.Code, listRec.Body.String())
 	}
 }
+
+func TestWorkspacesHandoffAndBriefingAPI(t *testing.T) {
+	mux, _, _ := newTestServer(t)
+
+	wsRec := httptest.NewRecorder()
+	mux.ServeHTTP(wsRec, httptest.NewRequest(http.MethodPost, "/api/workspaces", strings.NewReader(`{"name":"Homelab Core","cwd":"/work/gateway","default_model":"gemini-4-hydrogen-high","sandbox":true}`)))
+	if wsRec.Code != http.StatusOK || !strings.Contains(wsRec.Body.String(), "Homelab Core") {
+		t.Fatalf("POST /api/workspaces status=%d body=%s", wsRec.Code, wsRec.Body.String())
+	}
+
+	handoffRec := httptest.NewRecorder()
+	mux.ServeHTTP(handoffRec, httptest.NewRequest(http.MethodGet, "/api/handoff/pending", nil))
+	if handoffRec.Code != http.StatusOK || !strings.Contains(handoffRec.Body.String(), `"recent_sessions":`) {
+		t.Fatalf("GET /api/handoff/pending status=%d body=%s", handoffRec.Code, handoffRec.Body.String())
+	}
+
+	briefRec := httptest.NewRecorder()
+	mux.ServeHTTP(briefRec, httptest.NewRequest(http.MethodPost, "/api/briefing/morning", strings.NewReader(`{"send_notify":false,"schedule_cron":true}`)))
+	if briefRec.Code != http.StatusOK || !strings.Contains(briefRec.Body.String(), `"scheduled":true`) {
+		t.Fatalf("POST /api/briefing/morning status=%d body=%s", briefRec.Code, briefRec.Body.String())
+	}
+}

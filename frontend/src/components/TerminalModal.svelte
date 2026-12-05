@@ -6,13 +6,20 @@
   import { FitAddon } from '@xterm/addon-fit';
   import Icon from './Icon.svelte';
   import { getActiveAccentColor } from '../lib/theme';
+  import type { HostProfile } from '../lib/api';
 
   let {
     open = $bindable(false),
     hostLabel = 'Terminal Local',
+    hosts = [],
+    activeHostId = '',
+    onSwitchHost,
   }: {
     open: boolean;
     hostLabel?: string;
+    hosts?: HostProfile[];
+    activeHostId?: string;
+    onSwitchHost?: (id: string) => void;
   } = $props();
 
   let termContainer: HTMLDivElement | undefined = $state();
@@ -270,6 +277,18 @@
           <span class="w-2 h-2 rounded-full shrink-0 {connected ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)]' : 'bg-amber-500 animate-pulse'}"></span>
           <span class="text-[11px] font-mono font-bold text-zinc-100 truncate">{hostLabel}</span>
         </div>
+        {#if hosts.length > 1 && onSwitchHost}
+          <select
+            value={activeHostId}
+            onchange={(e) => onSwitchHost?.((e.currentTarget as HTMLSelectElement).value)}
+            aria-label="Trocar host ativo"
+            class="px-1.5 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 text-[10px] font-mono text-zinc-200 max-w-[120px] truncate"
+          >
+            {#each hosts as h (h.id)}
+              <option value={h.id}>{h.name}</option>
+            {/each}
+          </select>
+        {/if}
         <span class="hidden xs:inline-flex text-[10px] font-mono text-zinc-400 bg-zinc-900/70 border border-zinc-800/80 px-1.5 py-0.5 rounded-md shrink-0">
           {termCols}×{termRows}
         </span>
