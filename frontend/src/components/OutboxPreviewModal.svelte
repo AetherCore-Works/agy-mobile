@@ -5,12 +5,17 @@
   import { Button } from "../lib/components/ui/button/index.js";
   import { Badge } from "../lib/components/ui/badge/index.js";
   import { Card } from "../lib/components/ui/card/index.js";
-  import { outboxFileUrl } from "../lib/api";
+  import { inboxFileUrl, outboxFileUrl } from "../lib/api";
 
   export interface PreviewTarget {
     name: string;
     kind: "image" | "pdf";
     size?: number;
+    source?: "outbox" | "inbox";
+  }
+
+  function fileUrlFor(t: PreviewTarget, inline: boolean): string {
+    return t.source === "inbox" ? inboxFileUrl(t.name, inline) : outboxFileUrl(t.name, inline);
   }
 
   let {
@@ -89,7 +94,7 @@
             <Button
               variant="outline"
               size="xs"
-              href={outboxFileUrl(target.name, true)}
+              href={fileUrlFor(target, true)}
               target="_blank"
               rel="noopener noreferrer"
               title="Abrir em nova aba"
@@ -100,7 +105,7 @@
             <Button
               variant="default"
               size="xs"
-              href={outboxFileUrl(target.name, false)}
+              href={fileUrlFor(target, false)}
               download={target.name}
               title="Baixar arquivo"
             >
@@ -121,7 +126,7 @@
         <div class="flex-1 min-h-0 overflow-auto bg-muted/40 flex items-center justify-center p-2 sm:p-4">
           {#if target.kind === "image"}
             <img
-              src={outboxFileUrl(target.name, true)}
+              src={fileUrlFor(target, true)}
               alt={target.name}
               class={zoomFull
                 ? "max-w-none max-h-none rounded-lg shadow-lg"
@@ -130,7 +135,7 @@
           {:else}
             <iframe
               title={`Preview ${target.name}`}
-              src={outboxFileUrl(target.name, true)}
+              src={fileUrlFor(target, true)}
               class="w-full h-[74dvh] min-h-[380px] rounded-xl border border-border bg-white"
             ></iframe>
           {/if}

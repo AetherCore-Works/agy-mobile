@@ -3,10 +3,8 @@
   import { Badge } from "../lib/components/ui/badge/index.js";
   import { Button } from "../lib/components/ui/button/index.js";
   import { Card } from "../lib/components/ui/card/index.js";
-  import { outboxFileUrl, type OutboxFile } from "../lib/api";
+  import { classifyAttachmentKind, outboxFileUrl, type OutboxFile } from "../lib/api";
   import type { PreviewTarget } from "./OutboxPreviewModal.svelte";
-
-  const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"]);
 
   let {
     content = "",
@@ -24,18 +22,6 @@
 
   let expandedPdf = $state<Record<string, boolean>>({});
   let failedImages = $state<Record<string, boolean>>({});
-
-  function extOf(name: string): string {
-    const idx = name.lastIndexOf(".");
-    return idx >= 0 ? name.slice(idx).toLowerCase() : "";
-  }
-
-  function classifyFile(name: string): "image" | "pdf" | "other" {
-    const ext = extOf(name);
-    if (IMAGE_EXTS.has(ext)) return "image";
-    if (ext === ".pdf") return "pdf";
-    return "other";
-  }
 
   function escapeRegex(raw: string): string {
     return raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -67,7 +53,7 @@
       const match = outboxMap.get(clean);
       result.push({
         name: clean,
-        kind: classifyFile(clean),
+        kind: classifyAttachmentKind(clean),
         size: match?.size,
         available: !outboxLoaded || Boolean(match),
         fromJobArtifact: true,
@@ -77,7 +63,7 @@
     if (content && outboxFiles.length > 0) {
       for (const f of outboxFiles) {
         if (seen.has(f.name)) continue;
-        const kind = classifyFile(f.name);
+        const kind = classifyAttachmentKind(f.name);
         if (kind === "other") continue;
         const re = new RegExp(`(^|[^a-zA-Z0-9_-])${escapeRegex(f.name)}(?=$|[^a-zA-Z0-9_-])`);
         if (re.test(content)) {
