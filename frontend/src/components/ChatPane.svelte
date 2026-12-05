@@ -203,11 +203,18 @@
   let hasMediaRecorder = $state(false);
   let voiceNotice = $state("");
   let voiceNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+  let voiceHoldTimer: ReturnType<typeof setTimeout> | null = null;
+  let voiceHolding = $state(false);
+  let voiceStarting = false;
+  let voiceCancelPendingStart = false;
+  let voicePressStartedAt = 0;
+  let voiceSuppressNextClick = false;
   let voicePrefix = "";
   let voiceFinal = "";
   let mediaRecorder: MediaRecorder | null = null;
   let mediaStream: MediaStream | null = null;
   let mediaChunks: BlobPart[] = [];
+  const PTT_HOLD_THRESHOLD_MS = 260;
   let slashMenuOpen = $state(false);
   let approvalNeeded = $state<ApprovalNeededState | null>(null);
   let approvalRemainingSec = $state<number | null>(null);
@@ -1309,8 +1316,15 @@
   }
 
   async function startWhisperRecording() {
+    if (voiceStarting) return;
+    voiceStarting = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (voiceCancelPendingStart) {
+        voiceCancelPendingStart = false;
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       mediaStream = stream;
       mediaChunks = [];
       const candidates = [
@@ -1382,58 +1396,121 @@
           err?.message || "Não foi possível acessar o microfone.",
         );
       }
+    } finally {
+      voiceStarting = false;
     }
   }
 
-  function toggleVoice() {
+  function startVoiceCapture(): boolean {
     voiceNotice = "";
     if (typeof window !== "undefined" && !window.isSecureContext) {
       flashVoiceNotice(
         "O microfone no navegador exige HTTPS / domínio próprio (ou localhost). Em HTTP local, use o microfone do teclado do celular.",
       );
-      return;
+      return false;
     }
 
-    if (mediaRecorder && isListening) {
-      mediaRecorder.stop();
-      return;
+    // Prioritize backend WHISPER_URL (/api/transcribe) whenever enabled and supported.
+    if (features.whisper && hasMediaRecorder) {
+      void startWhisperRecording();
+      return true;
     }
 
     if (recognition) {
-      if (isListening) {
-        try {
-          recognition.stop();
-        } catch {
-          isListening = false;
-        }
-        return;
-      }
       voicePrefix = userInput.trim();
       voiceFinal = "";
       try {
         recognition.start();
-        return;
+        return true;
       } catch (err: any) {
         isListening = false;
-        if (features.whisper && hasMediaRecorder) {
-          void startWhisperRecording();
-          return;
-        }
         flashVoiceNotice(
           err?.message || "Não foi possível iniciar o reconhecimento de voz.",
         );
-        return;
+        return false;
       }
-    }
-
-    if (features.whisper && hasMediaRecorder) {
-      void startWhisperRecording();
-      return;
     }
 
     flashVoiceNotice(
       "Ditado nativo indisponível neste navegador. Use o microfone do teclado ou ative HTTPS.",
     );
+    return false;
+  }
+
+  function stopVoiceCapture() {
+    if (mediaRecorder && isListening) {
+      try {
+        mediaRecorder.stop();
+      } catch {
+        isListening = false;
+      }
+      return;
+    }
+    if (recognition && isListening) {
+      try {
+        recognition.stop();
+      } catch {
+        isListening = false;
+      }
+    }
+  }
+
+  function handleVoicePointerRelease() {
+    if (voiceHoldTimer) {
+      clearTimeout(voiceHoldTimer);
+      voiceHoldTimer = null;
+    }
+    const heldMs = Date.now() - voicePressStartedAt;
+    const wasHolding = voiceHolding;
+    voiceHolding = false;
+    if (wasHolding || heldMs >= PTT_HOLD_THRESHOLD_MS) {
+      if (isListening) {
+        stopVoiceCapture();
+      } else if (voiceStarting) {
+        voiceCancelPendingStart = true;
+      }
+    }
+  }
+
+  function handleVoicePointerDown(e: PointerEvent) {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (transcribingVoice || voiceStarting) return;
+    voiceSuppressNextClick = true;
+
+    if (isListening) {
+      stopVoiceCapture();
+      return;
+    }
+
+    voiceCancelPendingStart = false;
+    voicePressStartedAt = Date.now();
+    voiceHolding = false;
+    if (!startVoiceCapture()) return;
+
+    if (voiceHoldTimer) clearTimeout(voiceHoldTimer);
+    voiceHoldTimer = setTimeout(() => {
+      voiceHoldTimer = null;
+      if (isListening || mediaRecorder || voiceStarting) {
+        voiceHolding = true;
+      }
+    }, PTT_HOLD_THRESHOLD_MS);
+
+    if (typeof window !== "undefined") {
+      window.addEventListener("pointerup", handleVoicePointerRelease, {
+        once: true,
+      });
+      window.addEventListener("pointercancel", handleVoicePointerRelease, {
+        once: true,
+      });
+    }
+  }
+
+  function toggleVoice() {
+    if (isListening) {
+      stopVoiceCapture();
+      return;
+    }
+    startVoiceCapture();
   }
 
   async function copyAgentMessage(idx: number, content: string) {
@@ -1598,6 +1675,11 @@
     if (finishTimer) clearTimeout(finishTimer);
     if (copyMsgTimer) clearTimeout(copyMsgTimer);
     if (voiceNoticeTimer) clearTimeout(voiceNoticeTimer);
+    if (voiceHoldTimer) clearTimeout(voiceHoldTimer);
+    if (typeof window !== "undefined") {
+      window.removeEventListener("pointerup", handleVoicePointerRelease);
+      window.removeEventListener("pointercancel", handleVoicePointerRelease);
+    }
     if (attachErrorTimer) clearTimeout(attachErrorTimer);
     clearAttachedFiles();
     try {
@@ -2593,18 +2675,31 @@
                   <Button
                     variant={isListening ? "destructiveSolid" : "outline"}
                     size="xs"
-                    onclick={toggleVoice}
+                    onpointerdown={handleVoicePointerDown}
+                    onclick={() => {
+                      if (voiceSuppressNextClick) {
+                        voiceSuppressNextClick = false;
+                        return;
+                      }
+                      toggleVoice();
+                    }}
                     disabled={transcribingVoice}
-                    class={isListening ? "animate-pulse" : ""}
-                    title="Ditado por voz (requer HTTPS / localhost)"
+                    class="select-none touch-none {isListening ? 'animate-pulse' : ''}"
+                    title={features.whisper
+                      ? "Push-to-Talk Whisper (segure para falar ou clique para alternar)"
+                      : "Ditado por voz (segure ou clique; requer HTTPS / localhost)"}
                   >
                     <Icon name="mic" size={12} />
                     <span
                       >{transcribingVoice
                         ? "Transcrevendo..."
-                        : isListening
-                          ? "Ouvindo..."
-                          : "Voz"}</span
+                        : voiceHolding
+                          ? "Solte p/ enviar"
+                          : isListening
+                            ? "Ouvindo..."
+                            : features.whisper
+                              ? "Voz (PTT)"
+                              : "Voz"}</span
                     >
                   </Button>
                 {/if}
