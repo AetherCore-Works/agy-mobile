@@ -783,7 +783,7 @@ func mapPermModeToACP(permMode string) string {
 		return "plan"
 	case "copilot":
 		return "accept-edits"
-	case "auto":
+	case "auto", "autonomous":
 		return "auto"
 	default:
 		return ""
