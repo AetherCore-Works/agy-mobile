@@ -41,7 +41,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const appVersion = "1.0.0"
+const appVersion = "1.4.0"
 
 var safeFilenameRe = regexp.MustCompile(`[^a-zA-Z0-9_.-]`)
 
@@ -1771,6 +1771,29 @@ func buildAppMuxWithAuth(
 	}
 	if hub := initToolHub(cfg, store, mgr, notifier, memStore, docSvc); hub != nil {
 		registerToolHubRoutes(mux, hub)
+		registerWorkspaceAndHandoffRoutes(mux, store, r, docSvc, memStore, notifier, hub, func() {
+			agyModelsMu.Lock()
+			cachedAGYModels = nil
+			cachedAGYModelsExp = time.Time{}
+			agyModelsMu.Unlock()
+			usageMu.Lock()
+			cachedUsage = nil
+			cachedUsageExp = time.Time{}
+			usageMu.Unlock()
+			docSvc.InvalidateCache()
+		})
+	} else {
+		registerWorkspaceAndHandoffRoutes(mux, store, r, docSvc, memStore, notifier, nil, func() {
+			agyModelsMu.Lock()
+			cachedAGYModels = nil
+			cachedAGYModelsExp = time.Time{}
+			agyModelsMu.Unlock()
+			usageMu.Lock()
+			cachedUsage = nil
+			cachedUsageExp = time.Time{}
+			usageMu.Unlock()
+			docSvc.InvalidateCache()
+		})
 	}
 	registerDoctorAndMemoryRoutes(mux, docSvc, memStore)
 

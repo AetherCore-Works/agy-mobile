@@ -52,7 +52,8 @@ export type IconName =
   | 'key'
   | 'file-code'
   | 'copy'
-  | 'activity';
+  | 'activity'
+  | 'layers';
 
 export interface IconShape {
   tag: 'path' | 'circle' | 'rect' | 'line' | 'polyline' | 'polygon';
@@ -303,6 +304,11 @@ const ICONS: Record<IconName, IconShape[]> = {
   ],
   activity: [
     { tag: 'polyline', attrs: { points: '22 12 18 12 15 21 9 3 6 12 2 12' } },
+  ],
+  layers: [
+    { tag: 'polygon', attrs: { points: '12 2 2 7 12 12 22 7 12 2' } },
+    { tag: 'polyline', attrs: { points: '2 17 12 22 22 17' } },
+    { tag: 'polyline', attrs: { points: '2 12 12 17 22 12' } },
   ],
 };
 

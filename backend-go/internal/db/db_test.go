@@ -217,3 +217,44 @@ func TestDBSettingsJobsAndFTS5(t *testing.T) {
 		t.Fatalf("ListConversationArtifacts failed: %+v err=%v", arts, err)
 	}
 }
+
+func TestWorkspaceProfilesCRUD(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "ws.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	w1, err := store.UpsertWorkspace(WorkspaceProfile{
+		Name:           "Gateway Core",
+		Cwd:            "/work/agy-mobile-gateway",
+		AdditionalDirs: []string{"/work/aegys-bot"},
+		DefaultModel:   "gemini-4-hydrogen-high",
+		DefaultEffort:  "medium",
+		DefaultMode:    "copilot",
+		Sandbox:        true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertWorkspace: %v", err)
+	}
+	w2, err := store.UpsertWorkspace(WorkspaceProfile{
+		Name: "Docs",
+		Cwd:  "/work/docs",
+	})
+	if err != nil {
+		t.Fatalf("UpsertWorkspace 2: %v", err)
+	}
+
+	act, err := store.ActivateWorkspace(w2.ID)
+	if err != nil || act == nil || !act.IsActive || act.ID != w2.ID {
+		t.Fatalf("ActivateWorkspace failed: %+v err=%v", act, err)
+	}
+
+	list, err := store.ListWorkspaces()
+	if err != nil || len(list) != 2 || list[0].ID != w2.ID || !list[0].IsActive {
+		t.Fatalf("ListWorkspaces ordering/active failed: %+v err=%v", list, err)
+	}
+	if err := store.DeleteWorkspace(w1.ID); err != nil {
+		t.Fatalf("DeleteWorkspace: %v", err)
+	}
+}
