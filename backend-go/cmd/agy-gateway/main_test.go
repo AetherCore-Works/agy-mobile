@@ -1219,3 +1219,32 @@ exit 1
 		t.Fatalf("unexpected compact output: %s", compactRec.Body.String())
 	}
 }
+
+func TestToolHubAPIAndMCPEndpoint(t *testing.T) {
+	mux, _, _ := newTestServerWithEnv(t, map[string]string{"ENABLE_TOOLHUB": "true"})
+
+	sumRec := httptest.NewRecorder()
+	mux.ServeHTTP(sumRec, httptest.NewRequest(http.MethodGet, "/api/toolhub/summary", nil))
+	if sumRec.Code != http.StatusOK || !strings.Contains(sumRec.Body.String(), `"mcp_endpoint_path":"/mcp"`) {
+		t.Fatalf("GET /api/toolhub/summary status=%d body=%s", sumRec.Code, sumRec.Body.String())
+	}
+
+	tplRec := httptest.NewRecorder()
+	mux.ServeHTTP(tplRec, httptest.NewRequest(http.MethodGet, "/api/toolhub/templates", nil))
+	if tplRec.Code != http.StatusOK || !strings.Contains(tplRec.Body.String(), "home-assistant") {
+		t.Fatalf("GET /api/toolhub/templates status=%d body=%s", tplRec.Code, tplRec.Body.String())
+	}
+
+	manualBody := `{"enabled":true,"manual":{"name":"test_api","description":"Test","base_url":"https://example.com","auth":{"type":"none"},"tools":[{"name":"ping_api","description":"Ping","method":"GET","path":"/ping"}]}}`
+	createRec := httptest.NewRecorder()
+	mux.ServeHTTP(createRec, httptest.NewRequest(http.MethodPost, "/api/toolhub/manuals", strings.NewReader(manualBody)))
+	if createRec.Code != http.StatusOK || !strings.Contains(createRec.Body.String(), "test_api") {
+		t.Fatalf("POST /api/toolhub/manuals status=%d body=%s", createRec.Code, createRec.Body.String())
+	}
+
+	mcpRec := httptest.NewRecorder()
+	mux.ServeHTTP(mcpRec, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)))
+	if mcpRec.Code != http.StatusOK || !strings.Contains(mcpRec.Body.String(), "hub_search") {
+		t.Fatalf("POST /mcp status=%d body=%s", mcpRec.Code, mcpRec.Body.String())
+	}
+}

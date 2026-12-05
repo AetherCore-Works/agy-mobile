@@ -47,7 +47,11 @@ export type IconName =
   | 'git-branch'
   | 'minimize'
   | 'folder-plus'
-  | 'gauge';
+  | 'gauge'
+  | 'plug'
+  | 'key'
+  | 'file-code'
+  | 'copy';
 
 export interface IconShape {
   tag: 'path' | 'circle' | 'rect' | 'line' | 'polyline' | 'polygon';
@@ -274,6 +278,27 @@ const ICONS: Record<IconName, IconShape[]> = {
   gauge: [
     { tag: 'path', attrs: { d: 'M12 14l4-4' } },
     { tag: 'path', attrs: { d: 'M3.34 19a10 10 0 1 1 17.32 0' } },
+  ],
+  plug: [
+    { tag: 'path', attrs: { d: 'M12 22v-5' } },
+    { tag: 'path', attrs: { d: 'M9 8V2' } },
+    { tag: 'path', attrs: { d: 'M15 8V2' } },
+    { tag: 'path', attrs: { d: 'M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z' } },
+  ],
+  key: [
+    { tag: 'circle', attrs: { cx: '7.5', cy: '15.5', r: '5.5' } },
+    { tag: 'path', attrs: { d: 'm21 2-9.6 9.6' } },
+    { tag: 'path', attrs: { d: 'm15.5 7.5 3 3L22 7l-3-3' } },
+  ],
+  'file-code': [
+    { tag: 'path', attrs: { d: 'M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z' } },
+    { tag: 'polyline', attrs: { points: '14 2 14 8 20 8' } },
+    { tag: 'path', attrs: { d: 'm10 13-2 2 2 2' } },
+    { tag: 'path', attrs: { d: 'm14 17 2-2-2-2' } },
+  ],
+  copy: [
+    { tag: 'rect', attrs: { width: '14', height: '14', x: '8', y: '8', rx: '2', ry: '2' } },
+    { tag: 'path', attrs: { d: 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2' } },
   ],
 };
 

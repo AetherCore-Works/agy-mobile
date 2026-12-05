@@ -762,3 +762,43 @@ func TestExtractACPPermissionDiffsAndScope(t *testing.T) {
 		t.Fatalf("expected fallback rawInput diff, got %+v", fallbackDiffs)
 	}
 }
+
+func TestACPPermissionTimeoutFailClosed(t *testing.T) {
+	opts := []PermissionOption{
+		{OptionID: "allow_once", Name: "Allow once", Kind: "allow_once", Scope: classifyPermissionScope("allow_once", "allow_once")},
+		{OptionID: "reject_once", Name: "Reject once", Kind: "reject_once", Scope: classifyPermissionScope("reject_once", "reject_once")},
+	}
+	if got := selectFailClosedOptionID(opts); got != "reject_once" {
+		t.Fatalf("expected reject_once fail-closed selection, got %q", got)
+	}
+	if got := selectFailClosedOptionID(opts[:1]); got != "" {
+		t.Fatalf("expected empty fallback when only allow option exists, got %q", got)
+	}
+
+	tmpDir := t.TempDir()
+	store, err := db.Open(filepath.Join(tmpDir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	cfg := config.GatewaySettings{
+		Mode:                   "standalone",
+		HitlApprovalTimeoutSec: 1,
+		Dirs: config.AppDirs{
+			DataDir: tmpDir,
+		},
+	}
+	mgr := NewManager(cfg, store, nil)
+	if got := mgr.resolveHITLTimeoutSec(); got != 1 {
+		t.Fatalf("expected default HITL timeout 1, got %d", got)
+	}
+	_, _ = store.UpdateSettings(map[string]any{"hitl_approval_timeout_sec": 45})
+	if got := mgr.resolveHITLTimeoutSec(); got != 45 {
+		t.Fatalf("expected persisted HITL timeout 45, got %d", got)
+	}
+	_, _ = store.UpdateSettings(map[string]any{"hitl_approval_timeout_sec": 0})
+	if got := mgr.resolveHITLTimeoutSec(); got != 0 {
+		t.Fatalf("expected disabled HITL timeout 0, got %d", got)
+	}
+}

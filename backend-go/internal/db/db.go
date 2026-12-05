@@ -936,6 +936,36 @@ func (g *GatewayDB) UpdateSettings(patch map[string]any) (map[string]any, error)
 	return g.GetSettings()
 }
 
+// RawDB exposes the underlying SQLite handle for modular extensions (e.g., Tool Hub).
+func (g *GatewayDB) RawDB() *sql.DB {
+	if g == nil {
+		return nil
+	}
+	return g.sql
+}
+
+// GetSettingInt reads a numeric setting from the settings table if present.
+func (g *GatewayDB) GetSettingInt(key string) (int, bool) {
+	if g == nil || g.sql == nil {
+		return 0, false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var raw string
+	if err := g.sql.QueryRow("SELECT value FROM settings WHERE key = ?", key).Scan(&raw); err != nil {
+		return 0, false
+	}
+	var num int
+	if err := json.Unmarshal([]byte(raw), &num); err == nil {
+		return num, true
+	}
+	var f float64
+	if err := json.Unmarshal([]byte(raw), &f); err == nil {
+		return int(f), true
+	}
+	return 0, false
+}
+
 // UpsertFTS refreshes the full-text index entry for a conversation.
 func (g *GatewayDB) UpsertFTS(convID, title, content string) error {
 	g.mu.Lock()

@@ -17,6 +17,7 @@ import (
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/config"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/db"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/runner"
+	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/toolhub"
 	"github.com/google/uuid"
 )
 
@@ -105,9 +106,10 @@ type jobRunMeta struct {
 
 // Manager coordinates async job execution, cancellation, and SSE broadcast signals.
 type Manager struct {
-	cfg    config.GatewaySettings
-	store  *db.GatewayDB
-	runner runner.Runner
+	cfg     config.GatewaySettings
+	store   *db.GatewayDB
+	runner  runner.Runner
+	toolhub *toolhub.Hub
 
 	OnJobFinish func(JobFinishNotice)
 
@@ -129,6 +131,13 @@ func NewManager(cfg config.GatewaySettings, store *db.GatewayDB, r runner.Runner
 		meta:         map[string]jobRunMeta{},
 		interactions: map[string]map[string]chan RespondRequest{},
 	}
+}
+
+// SetToolHub attaches the optional Central Tool Hub for Ollama function calling.
+func (m *Manager) SetToolHub(h *toolhub.Hub) {
+	m.mu.Lock()
+	m.toolhub = h
+	m.mu.Unlock()
 }
 
 func (m *Manager) notifyChannel(jobID string) chan struct{} {
@@ -529,6 +538,22 @@ func (m *Manager) cleanupJob(jobID string) {
 	m.broadcast(jobID)
 }
 
+func ollamaToolDefinitions() []map[string]any {
+	defs := toolhub.MCPMetaToolDefinitions()
+	out := make([]map[string]any, 0, len(defs))
+	for _, d := range defs {
+		out = append(out, map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        d["name"],
+				"description": d["description"],
+				"parameters":  d["inputSchema"],
+			},
+		})
+	}
+	return out
+}
+
 func (m *Manager) runOllamaJob(ctx context.Context, jobID, convID, userPrompt, agentPrompt, selectedModel string) {
 	defer m.cleanupJob(jobID)
 
@@ -540,69 +565,152 @@ func (m *Manager) runOllamaJob(ctx context.Context, jobID, convID, userPrompt, a
 
 	m.emitEvent(jobID, "init", map[string]any{"type": "init", "conversation_id": convID, "model": selectedModel})
 
-	msgs := make([]map[string]string, 0, len(prior)+1)
+	msgs := make([]map[string]any, 0, len(prior)+1)
 	for _, p := range prior {
-		msgs = append(msgs, map[string]string{"role": p.Role, "content": p.Content})
+		msgs = append(msgs, map[string]any{"role": p.Role, "content": p.Content})
 	}
-	msgs = append(msgs, map[string]string{"role": "user", "content": agentPrompt})
+	msgs = append(msgs, map[string]any{"role": "user", "content": agentPrompt})
 
-	payload, _ := json.Marshal(map[string]any{
-		"model":    ollamaModel,
-		"messages": msgs,
-		"stream":   true,
-	})
-
-	stream, closeFn, err := m.runner.OpenOllamaChat(ctx, payload)
-	if err != nil {
-		m.failJob(jobID, convID, ctx, err.Error())
-		return
-	}
-	defer func() { _ = closeFn() }()
+	m.mu.Lock()
+	hub := m.toolhub
+	m.mu.Unlock()
+	useTools := hub != nil && hub.EnabledToolCount() > 0
 
 	var accumulated strings.Builder
-	scanner := bufio.NewScanner(stream)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	var executedTools []string
+	seenTools := map[string]bool{}
 
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
+	type ollamaToolCall struct {
+		Function struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		} `json:"function"`
+	}
+
+	const maxToolRounds = 4
+	for round := 0; round <= maxToolRounds; round++ {
+		reqBody := map[string]any{
+			"model":    ollamaModel,
+			"messages": msgs,
+			"stream":   true,
 		}
-		var chunk struct {
-			Error   string `json:"error"`
-			Done    bool   `json:"done"`
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
+		if useTools {
+			reqBody["tools"] = ollamaToolDefinitions()
 		}
-		if json.Unmarshal([]byte(line), &chunk) != nil {
-			continue
-		}
-		if chunk.Error != "" {
-			m.failJob(jobID, convID, ctx, chunk.Error)
+		payload, _ := json.Marshal(reqBody)
+
+		stream, closeFn, err := m.runner.OpenOllamaChat(ctx, payload)
+		if err != nil {
+			if useTools && round == 0 && strings.Contains(strings.ToLower(err.Error()), "does not support tools") {
+				useTools = false
+				continue
+			}
+			m.failJob(jobID, convID, ctx, err.Error())
 			return
 		}
-		if chunk.Message.Content != "" {
-			accumulated.WriteString(chunk.Message.Content)
-			m.emitEvent(jobID, "delta", map[string]any{"type": "delta", "text": chunk.Message.Content})
+
+		var roundText strings.Builder
+		var roundToolCalls []ollamaToolCall
+		var streamErr string
+		scanner := bufio.NewScanner(stream)
+		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			var chunk struct {
+				Error   string `json:"error"`
+				Done    bool   `json:"done"`
+				Message struct {
+					Content   string           `json:"content"`
+					ToolCalls []ollamaToolCall `json:"tool_calls"`
+				} `json:"message"`
+			}
+			if json.Unmarshal([]byte(line), &chunk) != nil {
+				continue
+			}
+			if chunk.Error != "" {
+				streamErr = chunk.Error
+				break
+			}
+			if chunk.Message.Content != "" {
+				roundText.WriteString(chunk.Message.Content)
+				accumulated.WriteString(chunk.Message.Content)
+				m.emitEvent(jobID, "delta", map[string]any{"type": "delta", "text": chunk.Message.Content})
+			}
+			if len(chunk.Message.ToolCalls) > 0 {
+				roundToolCalls = append(roundToolCalls, chunk.Message.ToolCalls...)
+			}
+			if chunk.Done {
+				break
+			}
 		}
-		if chunk.Done {
+		scanErr := scanner.Err()
+		_ = closeFn()
+
+		if streamErr != "" {
+			if useTools && round == 0 && strings.Contains(strings.ToLower(streamErr), "does not support tools") {
+				useTools = false
+				continue
+			}
+			m.failJob(jobID, convID, ctx, streamErr)
+			return
+		}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			m.failJob(jobID, convID, ctx, "Execução cancelada pelo usuário.")
+			return
+		}
+		if scanErr != nil && accumulated.Len() == 0 {
+			m.failJob(jobID, convID, ctx, scanErr.Error())
+			return
+		}
+
+		if len(roundToolCalls) == 0 || !useTools || round == maxToolRounds {
 			break
 		}
-	}
 
-	if errors.Is(ctx.Err(), context.Canceled) {
-		m.failJob(jobID, convID, ctx, "Execução cancelada pelo usuário.")
-		return
-	}
-	if err := scanner.Err(); err != nil && accumulated.Len() == 0 {
-		m.failJob(jobID, convID, ctx, err.Error())
-		return
+		msgs = append(msgs, map[string]any{
+			"role":       "assistant",
+			"content":    roundText.String(),
+			"tool_calls": roundToolCalls,
+		})
+		for _, tc := range roundToolCalls {
+			tName := strings.TrimSpace(tc.Function.Name)
+			if tName == "" {
+				continue
+			}
+			if !seenTools[tName] {
+				seenTools[tName] = true
+				executedTools = append(executedTools, tName)
+			}
+			m.emitEvent(jobID, "tool", map[string]any{
+				"type":    "tool",
+				"name":    tName,
+				"state":   "ACTIVE",
+				"preview": truncateStr(fmt.Sprintf("%v", tc.Function.Arguments), 80),
+			})
+			resultText, _ := hub.ExecuteMetaToolContext(ctx, tName, tc.Function.Arguments, "ollama")
+			m.emitEvent(jobID, "tool", map[string]any{
+				"type":    "tool",
+				"name":    tName,
+				"state":   "COMPLETED",
+				"preview": truncateStr(resultText, 80),
+			})
+			msgs = append(msgs, map[string]any{
+				"role":    "tool",
+				"content": resultText,
+			})
+		}
 	}
 
 	accStr := accumulated.String()
 	if accStr != "" {
 		_ = m.store.AppendLocalMessage(convID, "assistant", accStr)
+	}
+	if executedTools == nil {
+		executedTools = []string{}
 	}
 	doneStatus := "completed"
 	_ = m.store.UpdateJob(jobID, &convID, &doneStatus, nil)
@@ -610,7 +718,7 @@ func (m *Manager) runOllamaJob(ctx context.Context, jobID, convID, userPrompt, a
 		"type":            "done",
 		"conversation_id": convID,
 		"status":          "SUCCESS",
-		"executed_tools":  []string{},
+		"executed_tools":  executedTools,
 	})
 	preview := accStr
 	if len([]rune(preview)) > 200 {

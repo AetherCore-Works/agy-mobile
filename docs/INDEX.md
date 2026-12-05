@@ -27,3 +27,4 @@
 - [0005-optional-package-isolation-cockpit.md](adr/0005-optional-package-isolation-cockpit.md): Core vs. `packages/cockpit` isolation via separate Go module, `/api/cockpit/*` proxy, and optional Svelte `import.meta.glob`.
 - [0006-resumable-sse-via-sqlite-job-events.md](adr/0006-resumable-sse-via-sqlite-job-events.md): Durable `jobs` + `job_events` SQLite WAL persistence with `?after=` / `Last-Event-ID` cursor resume.
 - [0007-cross-os-supervisor-console-and-launch-modes.md](adr/0007-cross-os-supervisor-console-and-launch-modes.md): Windows TUI supervisor (`--daemon` / `AGY_HEADLESS=1`) vs. Linux/macOS foreground server (`--console`).
+- [0008-centralized-tool-hub-utcp-mcp-and-hitl-timeout.md](adr/0008-centralized-tool-hub-utcp-mcp-and-hitl-timeout.md): Centralized Tool Hub (`UTCP / OpenAPI -> /mcp` Streamable HTTP), SSRF/vault/HITL guardrails, Ollama tool-calling, and 30s fail-closed HITL timeout.

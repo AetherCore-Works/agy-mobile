@@ -42,7 +42,7 @@ Responsabilidades do núcleo Go (`agy-gateway`), banco SQLite, Scheduler e integ
 ---
 
 ## 4. Ecossistema Bot — Aegys Bot (Repositório Dedicado)
-A camada conversacional multi-canal (Discord, Telegram, WhatsApp via providers plugáveis, roteamento híbrido *Fast-Path/AI-Path* e RBAC em 2 níveis) evolui no repositório dedicado **[AetherCore-Works/aegys-bot](https://github.com/AetherCore-Works/aegys-bot)**, consumindo a API do `agy-gateway` ou backends LLM standalone.
+A camada conversacional multi-canal (Discord, Telegram, WhatsApp via providers plugáveis, roteamento híbrido *Fast-Path/AI-Path* e RBAC em 2 níveis) evolui no repositório dedicado **[AetherCore-Works/aegys-bot](https://github.com/AetherCore-Works/aegys-bot)**, consumindo a API do `agy-gateway` (incluindo federação opcional via `UTCP_HUB_URL` para o Tool Hub central) ou backends LLM standalone.
 
 ---
 
