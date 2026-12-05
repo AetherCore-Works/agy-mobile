@@ -94,9 +94,6 @@ func (v *SSRFValidator) ValidateURL(rawURL string) error {
 	if host == "localhost" && !v.allowHosts["localhost"] && !v.isIPAllowed(net.ParseIP("127.0.0.1")) {
 		return fmt.Errorf("SSRF bloqueado: host localhost não está na TOOLHUB_LAN_ALLOWLIST")
 	}
-	if v.allowHosts[host] {
-		return nil
-	}
 
 	ips, err := net.LookupIP(host)
 	if err != nil {
@@ -104,6 +101,14 @@ func (v *SSRFValidator) ValidateURL(rawURL string) error {
 		return nil
 	}
 	for _, ip := range ips {
+		if v.allowHosts[host] {
+			for _, blocked := range alwaysBlockedCIDRs {
+				if blocked.Contains(ip) {
+					return fmt.Errorf("SSRF bloqueado: endereço reservado/metadata %s (%s)", ip.String(), host)
+				}
+			}
+			continue
+		}
 		if err := v.checkIP(ip, host); err != nil {
 			return err
 		}
@@ -178,7 +183,20 @@ func (v *SSRFValidator) SafeHTTPClient(timeout time.Duration) *http.Client {
 			if len(via) >= 5 {
 				return fmt.Errorf("muitos redirecionamentos HTTP")
 			}
-			return v.ValidateURL(req.URL.String())
+			if err := v.ValidateURL(req.URL.String()); err != nil {
+				return err
+			}
+			// Prevent credential leakage across cross-host redirects (custom headers such as X-API-Key).
+			if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+				for k := range req.Header {
+					lk := strings.ToLower(k)
+					if lk == "authorization" || lk == "cookie" || lk == "proxy-authorization" ||
+						strings.Contains(lk, "key") || strings.Contains(lk, "token") || strings.Contains(lk, "auth") || strings.Contains(lk, "secret") {
+						req.Header.Del(k)
+					}
+				}
+			}
+			return nil
 		},
 	}
 }

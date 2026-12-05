@@ -234,13 +234,15 @@ func registerToolHubRoutes(mux *http.ServeMux, hub *toolhub.Hub) {
 		if actor == "" {
 			actor = "gateway"
 		}
+		// Only allow pre_approved bypass for direct interactive PWA UI calls, never automated/federated callers.
+		allowPreApproved := body.PreApproved && strings.EqualFold(source, "ui") && strings.EqualFold(actor, "pwa")
 		res, err := hub.CallTool(req.Context(), toolhub.CallRequest{
 			ToolName:    toolName,
 			Args:        body.Args,
 			Actor:       actor,
 			Source:      source,
 			IsAdmin:     true,
-			PreApproved: body.PreApproved,
+			PreApproved: allowPreApproved,
 		})
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": err.Error()})

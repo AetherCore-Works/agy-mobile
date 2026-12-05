@@ -1,4 +1,4 @@
-import{c as Me,p as A,D as ze,E as c,d as Fe,g as w,i as F,a as s,b as Le,B as L,F as d,h as t,t as E,H as Y,o as D,y as h,G as U,u as H,J as Te,K as j,I as Pe,n as b,A as Ae}from"./ui-vendor-DdyuFeGd.js";import{Z as re,C as Ee,I as _,B as M,_ as je,$ as Be,a0 as ne,j as I,h as Ge,i as Oe,a1 as Re,a2 as de,a3 as Ye}from"./index-Cma9XXmk.js";import"./markdown-DKjyhwJX.js";function De(k,r){const f=`# ${k||"Conversa AGY"}
+import{c as Me,p as A,D as ze,E as c,d as Fe,g as w,i as F,a as s,b as Le,B as L,F as d,h as t,t as E,H as Y,o as D,y as h,G as U,u as H,J as Te,K as j,I as Pe,n as b,A as Ae}from"./ui-vendor-DdyuFeGd.js";import{Z as re,C as Ee,I as _,B as M,_ as je,$ as Be,a0 as ne,j as I,h as Ge,i as Oe,a1 as Re,a2 as de,a3 as Ye}from"./index-BsyKoV27.js";import"./markdown-DKjyhwJX.js";function De(k,r){const f=`# ${k||"Conversa AGY"}
 
 `,v=r.map(p=>`### ${p.role==="user"?"Você":"AGY"}
 

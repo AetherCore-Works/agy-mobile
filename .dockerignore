@@ -1,0 +1,15 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+data/
+ssh/
+dist-release/
+frontend/node_modules/
+*.db
+*.db-shm
+*.db-wal
+*.key
+*.pem
+*.log

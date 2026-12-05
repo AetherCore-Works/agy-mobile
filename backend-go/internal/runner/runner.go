@@ -954,12 +954,17 @@ func (r *SSHRunner) sshBaseArgsFor(t sshTarget, connectTimeoutSec int) []string 
 	if connectTimeoutSec <= 0 {
 		connectTimeoutSec = 3
 	}
+	knownHosts := "/dev/null"
+	hostCheck := "accept-new"
+	if strings.TrimSpace(r.cfg.Dirs.DataDir) != "" {
+		knownHosts = filepath.Join(r.cfg.Dirs.DataDir, "known_hosts")
+	}
 	return []string{
 		"ssh",
 		"-i", r.cfg.SSHKey,
 		"-p", t.port,
-		"-o", "UserKnownHostsFile=/dev/null",
-		"-o", "StrictHostKeyChecking=no",
+		"-o", "UserKnownHostsFile=" + knownHosts,
+		"-o", "StrictHostKeyChecking=" + hostCheck,
 		"-o", "LogLevel=ERROR",
 		"-o", "BatchMode=yes",
 		"-o", fmt.Sprintf("ConnectTimeout=%d", connectTimeoutSec),

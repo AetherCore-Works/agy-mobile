@@ -1,6 +1,7 @@
 package toolhub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -209,8 +210,16 @@ func (h *Hub) ExecuteMetaToolContext(ctx context.Context, name string, args map[
 		if err != nil {
 			return err.Error(), true
 		}
-		raw, _ := json.MarshalIndent(res, "", "  ")
-		return string(raw), res.HTTPStatus >= 400
+		wrapped := *res
+		if strings.TrimSpace(wrapped.Body) != "" {
+			wrapped.Body = "<untrusted_tool_output>\n" + wrapped.Body + "\n</untrusted_tool_output>"
+		}
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(wrapped)
+		return strings.TrimSpace(buf.String()), res.HTTPStatus >= 400
 
 	case "memory_search":
 		if h.memStore == nil {
