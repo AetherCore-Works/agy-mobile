@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -27,9 +28,12 @@ const (
 	sessionCookieName = "agy_session"
 	sessionTTL        = 30 * 24 * time.Hour
 	challengeTTL      = 5 * time.Minute
+	loginMaxFailures  = 5
+	loginWindow       = 5 * time.Minute
+	loginLockout      = 5 * time.Minute
 )
 
-// Manager handles PIN/Token auth, signed HttpOnly cookies, and pure-Go ES256 WebAuthn passkeys.
+// Manager handles PIN/Token auth, signed HttpOnly cookies, login rate limiting, and pure-Go ES256 WebAuthn passkeys.
 type Manager struct {
 	cfg        config.GatewaySettings
 	store      *db.GatewayDB
@@ -38,6 +42,15 @@ type Manager struct {
 
 	chalMu     sync.Mutex
 	challenges map[string]challengeEntry
+
+	loginMu       sync.Mutex
+	loginAttempts map[string]loginBucket
+}
+
+type loginBucket struct {
+	failures    int
+	windowStart time.Time
+	lockedUntil time.Time
 }
 
 type challengeEntry struct {
@@ -48,10 +61,77 @@ type challengeEntry struct {
 // NewManager creates an auth Manager wired to config and SQLite store.
 func NewManager(cfg config.GatewaySettings, store *db.GatewayDB) *Manager {
 	return &Manager{
-		cfg:        cfg,
-		store:      store,
-		challenges: map[string]challengeEntry{},
+		cfg:           cfg,
+		store:         store,
+		challenges:    map[string]challengeEntry{},
+		loginAttempts: map[string]loginBucket{},
 	}
+}
+
+// ClientIP extracts the client IP from RemoteAddr, honoring X-Forwarded-For only from trusted local/private proxies.
+func ClientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	if isTrustedProxyIP(host) {
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			if first := strings.TrimSpace(strings.Split(xff, ",")[0]); first != "" {
+				return first
+			}
+		}
+	}
+	return host
+}
+
+func isTrustedProxyIP(raw string) bool {
+	ip := net.ParseIP(strings.TrimSpace(raw))
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate()
+}
+
+// AllowLoginAttempt checks whether clientIP is currently locked out due to repeated failed logins.
+func (m *Manager) AllowLoginAttempt(clientIP string) (bool, time.Duration) {
+	now := time.Now()
+	m.loginMu.Lock()
+	defer m.loginMu.Unlock()
+	b, ok := m.loginAttempts[clientIP]
+	if !ok {
+		return true, 0
+	}
+	if now.Before(b.lockedUntil) {
+		return false, time.Until(b.lockedUntil)
+	}
+	if now.Sub(b.windowStart) > loginWindow {
+		delete(m.loginAttempts, clientIP)
+	}
+	return true, 0
+}
+
+// RecordLoginFailure increments failed login attempts for clientIP and applies lockout on threshold.
+func (m *Manager) RecordLoginFailure(clientIP string) {
+	now := time.Now()
+	m.loginMu.Lock()
+	defer m.loginMu.Unlock()
+	b := m.loginAttempts[clientIP]
+	if b.windowStart.IsZero() || now.Sub(b.windowStart) > loginWindow {
+		b = loginBucket{failures: 1, windowStart: now}
+	} else {
+		b.failures++
+	}
+	if b.failures >= loginMaxFailures {
+		b.lockedUntil = now.Add(loginLockout)
+	}
+	m.loginAttempts[clientIP] = b
+}
+
+// ResetLoginFailures clears tracked login failures for clientIP after successful authentication.
+func (m *Manager) ResetLoginFailures(clientIP string) {
+	m.loginMu.Lock()
+	delete(m.loginAttempts, clientIP)
+	m.loginMu.Unlock()
 }
 
 func (m *Manager) signingKey() []byte {
@@ -142,6 +222,13 @@ func isHTTPSRequest(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	if !isTrustedProxyIP(host) {
+		return false
+	}
 	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
 }
 
@@ -193,6 +280,24 @@ func isPublicPath(path string) bool {
 		return true
 	}
 	return false
+}
+
+// SecurityHeadersMiddleware injects defensive HTTP response headers on all responses.
+func SecurityHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		h.Set("Permissions-Policy", "camera=(), microphone=(self), geolocation=()")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Set("Cache-Control", "no-store")
+		}
+		if !strings.HasPrefix(r.URL.Path, "/s/") && !strings.HasPrefix(r.URL.Path, "/api/outbox/") {
+			h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Middleware protects private API and WebSocket routes when authentication is enabled.

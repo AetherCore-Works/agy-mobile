@@ -7,6 +7,7 @@ AUTOSTART="false"
 START_NOW="false"
 SKIP_BUILD="false"
 WITH_MEMORY="false"
+WITH_WEBHOOKS="false"
 
 for arg in "$@"; do
   case "$arg" in
@@ -14,8 +15,9 @@ for arg in "$@"; do
     --start) START_NOW="true" ;;
     --skip-build) SKIP_BUILD="true" ;;
     --with-memory) WITH_MEMORY="true" ;;
+    --with-webhooks) WITH_WEBHOOKS="true" ;;
     *)
-      echo "Uso: $0 [--autostart] [--start] [--skip-build] [--with-memory]"
+      echo "Uso: $0 [--autostart] [--start] [--skip-build] [--with-memory] [--with-webhooks]"
       exit 1
       ;;
   esac
@@ -61,14 +63,32 @@ fi
 mkdir -p "$CFG_DIR"
 ENV_FILE="$CFG_DIR/.env"
 
+generate_hex_secret() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 24
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import secrets; print(secrets.token_hex(24))'
+  fi
+}
+
+upsert_env_key() {
+  local file="$1" key="$2" val="$3"
+  if grep -qE "^[[:space:]]*${key}=" "$file"; then
+    local tmp
+    tmp="$(mktemp)"
+    awk -v k="$key" -v v="$val" 'BEGIN{done=0} { if (!done && $0 ~ "^[[:space:]]*" k "=") { print k "=" v; done=1 } else { print } }' "$file" >"$tmp"
+    mv "$tmp" "$file"
+  else
+    printf '%s=%s\n' "$key" "$val" >>"$file"
+  fi
+}
+
 if [[ ! -f "$ENV_FILE" ]]; then
   AGY_RESOLVED="$(command -v agy || echo agy)"
-  # Generate random local Cockpit token if openssl or /dev/urandom is available
-  COCKPIT_TOK=""
-  if command -v openssl >/dev/null 2>&1; then
-    COCKPIT_TOK="$(openssl rand -hex 24)"
-  elif command -v python3 >/dev/null 2>&1; then
-    COCKPIT_TOK="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+  COCKPIT_TOK="$(generate_hex_secret || true)"
+  WEBHOOK_SEC=""
+  if [[ "$WITH_WEBHOOKS" == "true" ]]; then
+    WEBHOOK_SEC="$(generate_hex_secret || true)"
   fi
   cat >"$ENV_FILE" <<EOF
 GATEWAY_MODE=standalone
@@ -84,10 +104,25 @@ COCKPIT_TOKEN=$COCKPIT_TOK
 TTYD_WS_URL=ws://127.0.0.1:7681/terminal/ws
 AGY_BIN=$AGY_RESOLVED
 AGY_WORKSPACE=$REPO_DIR
+ENABLE_WEBHOOKS=$WITH_WEBHOOKS
+$(if [[ "$WITH_WEBHOOKS" == "true" ]]; then echo "WEBHOOK_SECRET=$WEBHOOK_SEC"; else echo "# WEBHOOK_SECRET="; fi)
 ENABLE_AI_MEMORY=$WITH_MEMORY
 $(if [[ "$WITH_MEMORY" == "true" ]]; then echo "AI_MEMORY_SERVER_URL=http://127.0.0.1:49374/mcp"; fi)
 EOF
   chmod 600 "$ENV_FILE"
+elif [[ "$WITH_WEBHOOKS" == "true" ]]; then
+  upsert_env_key "$ENV_FILE" "ENABLE_WEBHOOKS" "true"
+  if ! grep -qE '^[[:space:]]*WEBHOOK_SECRET=[^[:space:]#]+' "$ENV_FILE"; then
+    WEBHOOK_SEC="$(generate_hex_secret || true)"
+    if [[ -n "$WEBHOOK_SEC" ]]; then
+      upsert_env_key "$ENV_FILE" "WEBHOOK_SECRET" "$WEBHOOK_SEC"
+    fi
+  fi
+  chmod 600 "$ENV_FILE"
+fi
+
+if [[ "$WITH_WEBHOOKS" == "true" ]]; then
+  echo "    Webhooks habilitados em $ENV_FILE (ENABLE_WEBHOOKS=true). Configure o mesmo WEBHOOK_SECRET como AGY_GATEWAY_SECRET no Aegys Bot."
 fi
 
 if [[ "$WITH_MEMORY" == "true" ]]; then

@@ -405,6 +405,22 @@ func (g *GatewayDB) initSchema() error {
 		updated_at TEXT NOT NULL
 	);
 
+	CREATE TABLE IF NOT EXISTS workspace_profiles (
+		id TEXT PRIMARY KEY,
+		name TEXT NOT NULL UNIQUE,
+		host_id TEXT NOT NULL DEFAULT '',
+		cwd TEXT NOT NULL DEFAULT '',
+		additional_dirs_json TEXT NOT NULL DEFAULT '[]',
+		default_model TEXT NOT NULL DEFAULT '',
+		default_effort TEXT NOT NULL DEFAULT '',
+		default_mode TEXT NOT NULL DEFAULT '',
+		sandbox INTEGER NOT NULL DEFAULT 0,
+		toolhub_manuals_json TEXT NOT NULL DEFAULT '[]',
+		is_active INTEGER NOT NULL DEFAULT 0,
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL
+	);
+
 	CREATE VIRTUAL TABLE IF NOT EXISTS conversations_fts
 		USING fts5(conv_id UNINDEXED, title, content, tokenize='unicode61');
 	`

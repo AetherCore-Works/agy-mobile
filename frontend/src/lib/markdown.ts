@@ -1,3 +1,4 @@
+import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import { escapeHtml, formatLangLabel, highlightCode } from './highlight';
 
@@ -73,9 +74,29 @@ function normalizeInlineLatexSymbols(text: string): string {
     .join('');
 }
 
+const PURIFY_CONFIG = {
+  ADD_TAGS: ['svg', 'path', 'rect', 'polyline'],
+  ADD_ATTR: [
+    'data-copy-code',
+    'viewBox',
+    'fill',
+    'stroke',
+    'stroke-width',
+    'stroke-linecap',
+    'stroke-linejoin',
+    'aria-hidden',
+    'open',
+    'target',
+    'rel',
+  ],
+  FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'base', 'meta', 'style'],
+  FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur', 'srcdoc'],
+};
+
 export function renderMarkdown(text: string): string {
   const normalized = normalizeInlineLatexSymbols(text || '');
-  return marked.parse(normalized, { async: false, renderer: mdRenderer }) as string;
+  const rawHtml = marked.parse(normalized, { async: false, renderer: mdRenderer }) as string;
+  return DOMPurify.sanitize(rawHtml, PURIFY_CONFIG);
 }
 
 export async function copyTextSafe(text: string): Promise<boolean> {

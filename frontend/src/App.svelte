@@ -348,6 +348,7 @@
   let slashCommands = $state<SlashCommandItem[]>([]);
   let toolHubOpen = $state(false);
   let doctorOpen = $state(false);
+  let workspaceModalOpen = $state(false);
   let unreadAlerts = $state(0);
   let hostManagerOpen = $state(false);
   let hostMenuOpen = $state(false);
@@ -1442,6 +1443,7 @@
   onOpenToolHub={() => (toolHubOpen = true)}
   toolhubEnabled={features.toolhub !== false}
   onOpenDoctor={() => (doctorOpen = true)}
+  onOpenWorkspaces={() => (workspaceModalOpen = true)}
   onThemeChange={setTheme}
   onLockSession={handleLockSession}
   onAuthChanged={() => {
@@ -1477,6 +1479,23 @@
   {/await}
 {/if}
 
+{#if workspaceModalOpen}
+  {#await import("./components/WorkspaceModal.svelte") then { default: WorkspaceModal }}
+    <WorkspaceModal
+      bind:open={workspaceModalOpen}
+      {hosts}
+      onActivated={(ws) => {
+        if (ws.default_model) defaultModel = ws.default_model;
+        void refreshStatusAndOutbox();
+        void refreshHosts();
+      }}
+      onSelectConversation={(id, title) => {
+        paneRefs[focusedTabId]?.loadConversation(id, title);
+      }}
+    />
+  {/await}
+{/if}
+
 {#if hostManagerOpen}
   {#await import("./components/HostManagerModal.svelte") then { default: HostManagerModal }}
     <HostManagerModal
@@ -1507,6 +1526,11 @@
       bind:open={terminalOpen}
       hostLabel={targetHostName ||
         (gatewayMode === "standalone" ? "Terminal Local" : "Remote Terminal")}
+      {hosts}
+      {activeHostId}
+      onSwitchHost={(id) => {
+        void switchActiveHost(id);
+      }}
     />
   {/await}
 {/if}

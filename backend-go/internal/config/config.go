@@ -314,7 +314,7 @@ func Load() GatewaySettings {
 		"whisper":      boolEnv("ENABLE_WHISPER", false) || whisperURL != "",
 		"cockpit":      cockpitEnabled,
 		"automations":  true,
-		"evolution":    boolEnv("ENABLE_EVOLUTION", true),
+		"evolution":    boolEnv("ENABLE_EVOLUTION", false),
 		"toolhub":      toolhubEnabled,
 		"web_push":     true,
 		"ide_bridge":   isIDEBridge,

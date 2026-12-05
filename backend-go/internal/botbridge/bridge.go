@@ -274,7 +274,10 @@ func (b *Bridge) SendDiscordDM(ctx context.Context, userID, text string) error {
 	}
 
 	for _, chunk := range SplitChunks(text, 1900) {
-		msgBody, _ := json.Marshal(map[string]string{"content": chunk})
+		msgBody, _ := json.Marshal(map[string]any{
+			"content":          chunk,
+			"allowed_mentions": map[string]any{"parse": []string{}},
+		})
 		msgReq, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("https://discord.com/api/v10/channels/%s/messages", ch.ID), bytes.NewReader(msgBody))
 		if err != nil {
 			return err

@@ -4,6 +4,12 @@ services:
     container_name: agy-gateway
     restart: unless-stopped
     network_mode: host
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_RAW
     volumes:
       - ./ssh:/root/.ssh:ro
       - ./data:/data
@@ -30,6 +36,11 @@ services:
       - TELEGRAM_ALLOWED_CHAT_IDS=${TELEGRAM_ALLOWED_CHAT_IDS:-}
       - TELEGRAM_MODE=${TELEGRAM_MODE:-polling}
       - TELEGRAM_WEBHOOK_SECRET=${TELEGRAM_WEBHOOK_SECRET:-}
+      - ENABLE_WEBHOOKS=${ENABLE_WEBHOOKS:-false}
+      - WEBHOOK_SECRET=${WEBHOOK_SECRET:-}
+      - AEGYS_NOTIFY_URL=${AEGYS_NOTIFY_URL:-}
+      - AEGYS_NOTIFY_TOKEN=${AEGYS_NOTIFY_TOKEN:-}
+      - AEGYS_NOTIFY_TARGETS=${AEGYS_NOTIFY_TARGETS:-}
       - HITL_APPROVAL_TIMEOUT_SEC=${HITL_APPROVAL_TIMEOUT_SEC:-30}
       - ENABLE_TOOLHUB=${ENABLE_TOOLHUB:-true}
       - TOOLHUB_LAN_ALLOWLIST=${TOOLHUB_LAN_ALLOWLIST:-}
@@ -49,9 +60,15 @@ services:
     container_name: agy-ttyd
     restart: unless-stopped
     network_mode: host
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     volumes:
       - ./ssh:/root/.ssh:ro
     environment:
+      - TTYD_BIND=${TTYD_BIND:-127.0.0.1}
+      - TTYD_CREDENTIAL=${TTYD_CREDENTIAL:-}
       - TTYD_SSH_TARGET=${TTYD_SSH_TARGET:-user@192.0.2.10}
       - TTYD_SSH_PORT=${TTYD_SSH_PORT:-22}
       - TTYD_REMOTE_SHELL=${TTYD_REMOTE_SHELL:-bash}
@@ -67,6 +84,10 @@ services:
     container_name: agy-cockpit
     restart: unless-stopped
     network_mode: host
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
@@ -80,6 +101,10 @@ services:
     container_name: agy-ai-memory
     restart: unless-stopped
     network_mode: host
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     volumes:
       - ./data/ai-memory:/data
     environment:

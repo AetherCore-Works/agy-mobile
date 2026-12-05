@@ -1534,3 +1534,81 @@ export async function deleteMemoryNote(id: string): Promise<void> {
   const res = await fetch(`/api/memory/notes/${encodeURIComponent(id)}`, { method: 'DELETE' });
   if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao remover nota'));
 }
+
+// ---------- Workspaces, Handoff & Morning Briefing ----------
+
+export interface WorkspaceProfile {
+  id: string;
+  name: string;
+  host_id: string;
+  cwd: string;
+  additional_dirs: string[];
+  default_model: string;
+  default_effort: string;
+  default_mode: string;
+  sandbox: boolean;
+  toolhub_manuals: string[];
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PendingHandoffReport {
+  host_name: string;
+  host_online: boolean;
+  ai_memory_active: boolean;
+  recent_sessions: ConversationSummary[];
+  pinned_notes: MemoryNote[];
+}
+
+export interface MorningBriefingResult {
+  ok: boolean;
+  summary: string;
+  dispatched: boolean;
+  scheduled: boolean;
+  generated_at: string;
+}
+
+export async function fetchWorkspaces(): Promise<WorkspaceProfile[]> {
+  const res = await fetch('/api/workspaces');
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao listar workspaces'));
+  return res.json();
+}
+
+export async function saveWorkspace(ws: Partial<WorkspaceProfile>): Promise<WorkspaceProfile> {
+  const url = ws.id ? `/api/workspaces/${encodeURIComponent(ws.id)}` : '/api/workspaces';
+  const res = await fetch(url, {
+    method: ws.id ? 'PUT' : 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(ws),
+  });
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao salvar workspace'));
+  return res.json();
+}
+
+export async function deleteWorkspace(id: string): Promise<void> {
+  const res = await fetch(`/api/workspaces/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao remover workspace'));
+}
+
+export async function activateWorkspace(id: string): Promise<{ ok: boolean; workspace: WorkspaceProfile; active_host?: HostProfile }> {
+  const res = await fetch(`/api/workspaces/${encodeURIComponent(id)}/activate`, { method: 'POST' });
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao ativar workspace'));
+  return res.json();
+}
+
+export async function fetchPendingHandoff(): Promise<PendingHandoffReport> {
+  const res = await fetch('/api/handoff/pending');
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao carregar handoffs pendentes'));
+  return res.json();
+}
+
+export async function triggerMorningBriefing(sendNotify: boolean, scheduleCron: boolean): Promise<MorningBriefingResult> {
+  const res = await fetch('/api/briefing/morning', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ send_notify: sendNotify, schedule_cron: scheduleCron }),
+  });
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao gerar Morning Briefing'));
+  return res.json();
+}

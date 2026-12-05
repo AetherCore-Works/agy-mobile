@@ -621,6 +621,7 @@ func TestWebhooksAndBotBridgeEndpoints(t *testing.T) {
 		"ENABLE_WEBHOOKS":          "true",
 		"WEBHOOK_SECRET":           "siri-secret-123",
 		"ENABLE_WHATSAPP_BOT":      "true",
+		"WHATSAPP_WEBHOOK_SECRET":  "wa-secret-456",
 		"EVOLUTION_API_URL":        evoSrv.URL,
 		"EVOLUTION_INSTANCE":       "aegys",
 		"WHATSAPP_ALLOWED_NUMBERS": "5500999990000",
@@ -652,8 +653,11 @@ func TestWebhooksAndBotBridgeEndpoints(t *testing.T) {
 		t.Fatalf("unexpected webhook wait response: status=%d body=%+v", okResp.StatusCode, whBody)
 	}
 
-	// 3. WhatsApp ignores group and accepts allowed DM
-	grpResp, _ := http.Post(ts.URL+"/api/bot/whatsapp/webhook", "application/json", strings.NewReader(`{"data":{"key":{"remoteJid":"120363@g.us","fromMe":false},"message":{"conversation":"oi"}}}`))
+	// 3. WhatsApp ignores group and accepts allowed DM (requires X-Webhook-Secret)
+	grpReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/bot/whatsapp/webhook", strings.NewReader(`{"data":{"key":{"remoteJid":"120363@g.us","fromMe":false},"message":{"conversation":"oi"}}}`))
+	grpReq.Header.Set("Content-Type", "application/json")
+	grpReq.Header.Set("X-Webhook-Secret", "wa-secret-456")
+	grpResp, _ := http.DefaultClient.Do(grpReq)
 	var grpBody map[string]any
 	_ = json.NewDecoder(grpResp.Body).Decode(&grpBody)
 	_ = grpResp.Body.Close()
@@ -661,7 +665,10 @@ func TestWebhooksAndBotBridgeEndpoints(t *testing.T) {
 		t.Fatalf("expected group whatsapp message to be ignored, got %+v", grpBody)
 	}
 
-	waResp, _ := http.Post(ts.URL+"/api/bot/whatsapp/webhook", "application/json", strings.NewReader(`{"data":{"key":{"remoteJid":"5500999990000@s.whatsapp.net","fromMe":false},"message":{"conversation":"resuma"}}}`))
+	waReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/bot/whatsapp/webhook", strings.NewReader(`{"data":{"key":{"remoteJid":"5500999990000@s.whatsapp.net","fromMe":false},"message":{"conversation":"resuma"}}}`))
+	waReq.Header.Set("Content-Type", "application/json")
+	waReq.Header.Set("X-Webhook-Secret", "wa-secret-456")
+	waResp, _ := http.DefaultClient.Do(waReq)
 	_ = waResp.Body.Close()
 	if waResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on allowed whatsapp webhook, got %d", waResp.StatusCode)
@@ -1289,5 +1296,27 @@ func TestDoctorAndMemoryFallbackAPI(t *testing.T) {
 	mux.ServeHTTP(listRec, httptest.NewRequest(http.MethodGet, "/api/memory/notes?q=Prefer", nil))
 	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), "Host Note") {
 		t.Fatalf("GET /api/memory/notes status=%d body=%s", listRec.Code, listRec.Body.String())
+	}
+}
+
+func TestWorkspacesHandoffAndBriefingAPI(t *testing.T) {
+	mux, _, _ := newTestServer(t)
+
+	wsRec := httptest.NewRecorder()
+	mux.ServeHTTP(wsRec, httptest.NewRequest(http.MethodPost, "/api/workspaces", strings.NewReader(`{"name":"Homelab Core","cwd":"/work/gateway","default_model":"gemini-4-hydrogen-high","sandbox":true}`)))
+	if wsRec.Code != http.StatusOK || !strings.Contains(wsRec.Body.String(), "Homelab Core") {
+		t.Fatalf("POST /api/workspaces status=%d body=%s", wsRec.Code, wsRec.Body.String())
+	}
+
+	handoffRec := httptest.NewRecorder()
+	mux.ServeHTTP(handoffRec, httptest.NewRequest(http.MethodGet, "/api/handoff/pending", nil))
+	if handoffRec.Code != http.StatusOK || !strings.Contains(handoffRec.Body.String(), `"recent_sessions":`) {
+		t.Fatalf("GET /api/handoff/pending status=%d body=%s", handoffRec.Code, handoffRec.Body.String())
+	}
+
+	briefRec := httptest.NewRecorder()
+	mux.ServeHTTP(briefRec, httptest.NewRequest(http.MethodPost, "/api/briefing/morning", strings.NewReader(`{"send_notify":false,"schedule_cron":true}`)))
+	if briefRec.Code != http.StatusOK || !strings.Contains(briefRec.Body.String(), `"scheduled":true`) {
+		t.Fatalf("POST /api/briefing/morning status=%d body=%s", briefRec.Code, briefRec.Body.String())
 	}
 }

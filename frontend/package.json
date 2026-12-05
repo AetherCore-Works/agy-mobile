@@ -1,7 +1,7 @@
 {
   "name": "agy-mobile-frontend",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.4.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,6 +13,7 @@
     "@xterm/xterm": "^5.5.0",
     "bits-ui": "^2.21.0",
     "clsx": "^2.1.1",
+    "dompurify": "^3.5.1",
     "marked": "^15.0.0",
     "tailwind-merge": "^3.7.0",
     "tailwind-variants": "^4.0.2",
@@ -21,6 +22,7 @@
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^5.0.3",
     "@tailwindcss/vite": "^4.1.0",
+    "@types/dompurify": "^3.0.5",
     "svelte": "^5.20.0",
     "svelte-check": "^4.1.4",
     "tailwindcss": "^4.1.0",

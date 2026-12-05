@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,12 +37,13 @@ import (
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/jobs"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/memory"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/runner"
+	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/toolhub"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/web"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/wol"
 	"github.com/google/uuid"
 )
 
-const appVersion = "1.0.0"
+const appVersion = "1.4.0"
 
 var safeFilenameRe = regexp.MustCompile(`[^a-zA-Z0-9_.-]`)
 
@@ -180,12 +182,22 @@ func newTerminalProxy(ttydWSURL string) http.Handler {
 		targetPath = "/terminal/ws"
 	}
 	baseURL := &url.URL{Scheme: parsed.Scheme, Host: parsed.Host}
-	return &httputil.ReverseProxy{
+	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(baseURL)
 			pr.Out.URL.Path = targetPath
 		},
 	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+			ou, err := url.Parse(origin)
+			if err != nil || !strings.EqualFold(ou.Host, r.Host) {
+				http.Error(w, "Origin inválido para WebSocket", http.StatusForbidden)
+				return
+			}
+		}
+		proxy.ServeHTTP(w, r)
+	})
 }
 
 func newCockpitProxy(cockpitURL, token string) http.Handler {
@@ -249,7 +261,7 @@ func buildProtectedHandlerWithEvolution(
 ) http.Handler {
 	authMgr := auth.NewManager(cfg, store)
 	mux := buildAppMuxWithAuth(cfg, store, r, mgr, wd, notifier, sched, evo, authMgr)
-	return authMgr.Middleware(mux)
+	return auth.SecurityHeadersMiddleware(authMgr.Middleware(mux))
 }
 
 func buildAppMux(
@@ -348,11 +360,21 @@ func buildAppMuxWithAuth(
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "authenticated": true})
 			return
 		}
+		clientIP := auth.ClientIP(req)
+		if allowed, retryAfter := authMgr.AllowLoginAttempt(clientIP); !allowed {
+			secs := int(retryAfter.Seconds())
+			if secs < 1 {
+				secs = 1
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"detail": "Muitas tentativas de login; tente novamente em alguns minutos"})
+			return
+		}
 		var body struct {
 			Token string `json:"token"`
 			PIN   string `json:"pin"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		if err := json.NewDecoder(io.LimitReader(req.Body, 16<<10)).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "JSON inválido"})
 			return
 		}
@@ -361,9 +383,11 @@ func buildAppMuxWithAuth(
 			secret = strings.TrimSpace(body.PIN)
 		}
 		if !authMgr.VerifySecret(secret) {
+			authMgr.RecordLoginFailure(clientIP)
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"detail": "PIN ou token inválido"})
 			return
 		}
+		authMgr.ResetLoginFailures(clientIP)
 		authMgr.SetSessionCookie(w, req)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "authenticated": true})
 	})
@@ -1555,7 +1579,7 @@ func buildAppMuxWithAuth(
 			Wait           bool    `json:"wait"`
 			TimeoutSec     int     `json:"timeout_sec"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		if err := json.NewDecoder(io.LimitReader(req.Body, 1<<20)).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "JSON inválido"})
 			return
 		}
@@ -1570,8 +1594,15 @@ func buildAppMuxWithAuth(
 		if body.Model == "" {
 			body.Model = "auto"
 		}
+		body.PermissionMode = strings.ToLower(strings.TrimSpace(body.PermissionMode))
 		if body.PermissionMode == "" {
 			body.PermissionMode = "copilot"
+		}
+		switch body.PermissionMode {
+		case "readonly", "copilot", "autonomous", "auto":
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "permission_mode inválido"})
+			return
 		}
 		started, err := mgr.StartJob(req.Context(), jobs.CreateRequest{
 			Prompt:         body.Prompt,
@@ -1622,15 +1653,11 @@ func buildAppMuxWithAuth(
 			writeJSON(w, http.StatusForbidden, map[string]string{"detail": "WhatsApp bot desativado"})
 			return
 		}
-		if cfg.WhatsAppWebhookSecret != "" {
-			got := req.Header.Get("X-Webhook-Secret")
-			if got == "" {
-				got = req.URL.Query().Get("secret")
-			}
-			if got != cfg.WhatsAppWebhookSecret {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"detail": "Webhook secret inválido"})
-				return
-			}
+		expectedWA := strings.TrimSpace(cfg.WhatsAppWebhookSecret)
+		gotWA := strings.TrimSpace(req.Header.Get("X-Webhook-Secret"))
+		if expectedWA == "" || subtle.ConstantTimeCompare([]byte(gotWA), []byte(expectedWA)) != 1 {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"detail": "Webhook secret inválido ou não configurado"})
+			return
 		}
 		var payload struct {
 			Event string `json:"event"`
@@ -1647,7 +1674,7 @@ func buildAppMuxWithAuth(
 				} `json:"message"`
 			} `json:"data"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+		if err := json.NewDecoder(io.LimitReader(req.Body, 1<<20)).Decode(&payload); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "JSON inválido"})
 			return
 		}
@@ -1708,7 +1735,7 @@ func buildAppMuxWithAuth(
 			writeJSON(w, http.StatusForbidden, map[string]string{"detail": "Discord bot desativado"})
 			return
 		}
-		if cfg.WebhookSecret != "" && !botbridge.VerifyBearer(req.Header.Get("Authorization"), cfg.WebhookSecret) {
+		if !botbridge.VerifyBearer(req.Header.Get("Authorization"), cfg.WebhookSecret) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"detail": "Token Bearer inválido"})
 			return
 		}
@@ -1718,7 +1745,7 @@ func buildAppMuxWithAuth(
 			Prompt string `json:"prompt"`
 			Wait   bool   `json:"wait"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		if err := json.NewDecoder(io.LimitReader(req.Body, 1<<20)).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "JSON inválido"})
 			return
 		}
@@ -1769,7 +1796,7 @@ func buildAppMuxWithAuth(
 			return
 		}
 		var upd botbridge.TelegramUpdate
-		if err := json.NewDecoder(req.Body).Decode(&upd); err != nil {
+		if err := json.NewDecoder(io.LimitReader(req.Body, 1<<20)).Decode(&upd); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "JSON inválido"})
 			return
 		}
@@ -1787,6 +1814,29 @@ func buildAppMuxWithAuth(
 	}
 	if hub := initToolHub(cfg, store, mgr, notifier, memStore, docSvc); hub != nil {
 		registerToolHubRoutes(mux, hub)
+		registerWorkspaceAndHandoffRoutes(mux, store, r, docSvc, memStore, notifier, hub, func() {
+			agyModelsMu.Lock()
+			cachedAGYModels = nil
+			cachedAGYModelsExp = time.Time{}
+			agyModelsMu.Unlock()
+			usageMu.Lock()
+			cachedUsage = nil
+			cachedUsageExp = time.Time{}
+			usageMu.Unlock()
+			docSvc.InvalidateCache()
+		})
+	} else {
+		registerWorkspaceAndHandoffRoutes(mux, store, r, docSvc, memStore, notifier, nil, func() {
+			agyModelsMu.Lock()
+			cachedAGYModels = nil
+			cachedAGYModelsExp = time.Time{}
+			agyModelsMu.Unlock()
+			usageMu.Lock()
+			cachedUsage = nil
+			cachedUsageExp = time.Time{}
+			usageMu.Unlock()
+			docSvc.InvalidateCache()
+		})
 	}
 	registerDoctorAndMemoryRoutes(mux, docSvc, memStore)
 
@@ -1857,11 +1907,14 @@ func main() {
 		defer sidecarSup.stopOwnedChildrenOnly()
 	}
 
-	// Ensure OS-resolved directories exist on startup, mirroring Python main.py.
+	// Ensure OS-resolved directories exist on startup with restrictive permissions (0700).
 	for _, dir := range []string{cfg.Dirs.DataDir, cfg.Dirs.CacheDir, cfg.Dirs.InboxDir, cfg.Dirs.OutboxDir} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			log.Printf("warning: could not create dir %s: %v", dir, err)
 		}
+	}
+	if warn := toolhub.VaultKeyWarning(cfg.GatewayMasterKey); warn != "" {
+		log.Printf("security warning: %s", warn)
 	}
 
 	store, err := db.Open(filepath.Join(cfg.Dirs.DataDir, "gateway.db"))
