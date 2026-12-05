@@ -30,31 +30,68 @@ func resolveBrainBackupsDir() string {
 	return filepath.Join(filepath.Dir(filepath.Clean(brainDir)), "brain-backups")
 }
 
+func resolveBrainBackupsDirs(cfg config.GatewaySettings) []string {
+	candidates := []string{
+		strings.TrimSpace(os.Getenv("BRAIN_BACKUPS_DIR")),
+		resolveBrainBackupsDir(),
+	}
+	if strings.TrimSpace(cfg.Dirs.DataDir) != "" {
+		candidates = append(candidates, filepath.Join(cfg.Dirs.DataDir, "brain-backups"))
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, raw := range candidates {
+		if raw == "" {
+			continue
+		}
+		cleaned := filepath.Clean(raw)
+		if seen[cleaned] {
+			continue
+		}
+		seen[cleaned] = true
+		out = append(out, cleaned)
+	}
+	return out
+}
+
 // RunRetentionCleanup prunes stale inbox/outbox files and brain-backups archives based on configured TTL and size caps.
 func RunRetentionCleanup(cfg config.GatewaySettings, now time.Time) RetentionReport {
-	return RunRetentionCleanupWithBackupsDir(cfg, resolveBrainBackupsDir(), now)
+	return runRetentionCleanupDirs(cfg, resolveBrainBackupsDirs(cfg), now)
 }
 
 // RunRetentionCleanupWithBackupsDir runs retention cleanup against an explicit brain-backups directory.
 func RunRetentionCleanupWithBackupsDir(cfg config.GatewaySettings, backupsDir string, now time.Time) RetentionReport {
+	var dirs []string
+	if strings.TrimSpace(backupsDir) != "" {
+		dirs = []string{filepath.Clean(backupsDir)}
+	}
+	return runRetentionCleanupDirs(cfg, dirs, now)
+}
+
+func runRetentionCleanupDirs(cfg config.GatewaySettings, backupDirs []string, now time.Time) RetentionReport {
 	var rep RetentionReport
 	var cutoff time.Time
 	if cfg.RetentionDays > 0 {
 		cutoff = now.Add(-time.Duration(cfg.RetentionDays) * 24 * time.Hour)
 		rep.InboxRemoved, rep.TotalBytesReclaimed = pruneDirByAge(cfg.Dirs.InboxDir, cutoff, false, rep.TotalBytesReclaimed)
 		rep.OutboxRemoved, rep.TotalBytesReclaimed = pruneDirByAge(cfg.Dirs.OutboxDir, cutoff, false, rep.TotalBytesReclaimed)
-		if backupsDir != "" {
-			var removed int
-			removed, rep.TotalBytesReclaimed = pruneDirByAge(backupsDir, cutoff, true, rep.TotalBytesReclaimed)
-			rep.BackupsRemoved += removed
-		}
 	}
 
-	if cfg.BrainBackupMaxMB > 0 && backupsDir != "" {
-		maxBytes := int64(cfg.BrainBackupMaxMB) * 1024 * 1024
-		removed, reclaimed := enforceBackupSizeCap(backupsDir, maxBytes)
-		rep.BackupsRemoved += removed
-		rep.TotalBytesReclaimed += reclaimed
+	maxBytes := int64(0)
+	if cfg.BrainBackupMaxMB > 0 {
+		maxBytes = int64(cfg.BrainBackupMaxMB) * 1024 * 1024
+	}
+	for _, dir := range backupDirs {
+		if cfg.RetentionDays > 0 {
+			removed, nextTotal := pruneDirByAge(dir, cutoff, true, rep.TotalBytesReclaimed)
+			rep.BackupsRemoved += removed
+			rep.TotalBytesReclaimed = nextTotal
+		}
+		if maxBytes > 0 {
+			removed, reclaimed := enforceBackupSizeCap(dir, maxBytes)
+			rep.BackupsRemoved += removed
+			rep.TotalBytesReclaimed += reclaimed
+		}
 	}
 	return rep
 }

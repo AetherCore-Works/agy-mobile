@@ -106,3 +106,45 @@ func TestRetentionDisabledWhenZero(t *testing.T) {
 		t.Fatalf("expected file to remain when retention disabled")
 	}
 }
+
+func TestRetentionCleanupDiscoversDataDirAndEnvBackups(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "data")
+	dataBackups := filepath.Join(dataDir, "brain-backups")
+	envBackups := filepath.Join(tmp, "custom-backups")
+	brainDir := filepath.Join(tmp, "agycli", "brain")
+	brainSiblingBackups := filepath.Join(tmp, "agycli", "brain-backups")
+	for _, d := range []string{dataBackups, envBackups, brainSiblingBackups} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	oldTime := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	for _, f := range []string{
+		filepath.Join(dataBackups, "docker-old.tar.gz"),
+		filepath.Join(envBackups, "env-old.tar.gz"),
+		filepath.Join(brainSiblingBackups, "cli-old.tar.gz"),
+	} {
+		if err := os.WriteFile(f, []byte("old-archive"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(f, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Setenv("AGY_BRAIN_DIR", brainDir)
+	t.Setenv("BRAIN_BACKUPS_DIR", envBackups)
+
+	cfg := config.GatewaySettings{
+		RetentionDays:    30,
+		BrainBackupMaxMB: 512,
+		Dirs:             config.AppDirs{DataDir: dataDir},
+	}
+	rep := RunRetentionCleanup(cfg, now)
+	if rep.BackupsRemoved != 3 {
+		t.Fatalf("expected 3 old backups removed across DataDir/env/brain dirs, got %+v", rep)
+	}
+}

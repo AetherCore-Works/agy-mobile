@@ -201,31 +201,33 @@ func attachArtifactsToMessages(store *db.GatewayDB, convID string, msgs []runner
 		return
 	}
 
-	var agentIndices []int
+	var agentIndices, userIndices []int
 	for i := range msgs {
 		role := strings.ToLower(strings.TrimSpace(msgs[i].Role))
 		if role == "agent" || role == "assistant" {
 			agentIndices = append(agentIndices, i)
+		} else if role == "user" {
+			userIndices = append(userIndices, i)
 		}
 	}
-	if len(agentIndices) == 0 {
-		return
-	}
 
-	appendUnique := func(msgIdx int, names []string) {
+	appendUniqueSlice := func(dst *[]string, names []string) {
 		seen := map[string]bool{}
-		for _, cur := range msgs[msgIdx].OutboxFiles {
+		for _, cur := range *dst {
 			seen[cur] = true
 		}
 		for _, name := range names {
 			if name != "" && !seen[name] {
 				seen[name] = true
-				msgs[msgIdx].OutboxFiles = append(msgs[msgIdx].OutboxFiles, name)
+				*dst = append(*dst, name)
 			}
 		}
 	}
 
-	for _, art := range artifacts {
+	attachToRoleIndices := func(art db.ConversationArtifact, indices []int, dstField func(int) *[]string) {
+		if len(indices) == 0 {
+			return
+		}
 		targetIdx := -1
 		snip := strings.TrimSpace(art.Snippet)
 		if snip != "" {
@@ -233,8 +235,8 @@ func attachArtifactsToMessages(store *db.GatewayDB, convID string, msgs []runner
 			if r := []rune(prefix); len(r) > 60 {
 				prefix = string(r[:60])
 			}
-			for j := len(agentIndices) - 1; j >= 0; j-- {
-				idx := agentIndices[j]
+			for j := len(indices) - 1; j >= 0; j-- {
+				idx := indices[j]
 				if strings.Contains(msgs[idx].Content, prefix) {
 					targetIdx = idx
 					break
@@ -242,8 +244,8 @@ func attachArtifactsToMessages(store *db.GatewayDB, convID string, msgs []runner
 			}
 		}
 		if targetIdx == -1 {
-			for j := len(agentIndices) - 1; j >= 0; j-- {
-				idx := agentIndices[j]
+			for j := len(indices) - 1; j >= 0; j-- {
+				idx := indices[j]
 				for _, fname := range art.Filenames {
 					if fname != "" && strings.Contains(msgs[idx].Content, fname) {
 						targetIdx = idx
@@ -256,8 +258,16 @@ func attachArtifactsToMessages(store *db.GatewayDB, convID string, msgs []runner
 			}
 		}
 		if targetIdx == -1 {
-			targetIdx = agentIndices[len(agentIndices)-1]
+			targetIdx = indices[len(indices)-1]
 		}
-		appendUnique(targetIdx, art.Filenames)
+		appendUniqueSlice(dstField(targetIdx), art.Filenames)
+	}
+
+	for _, art := range artifacts {
+		if art.Kind == "inbox" {
+			attachToRoleIndices(art, userIndices, func(idx int) *[]string { return &msgs[idx].AttachedFiles })
+		} else {
+			attachToRoleIndices(art, agentIndices, func(idx int) *[]string { return &msgs[idx].OutboxFiles })
+		}
 	}
 }

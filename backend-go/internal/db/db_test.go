@@ -212,8 +212,11 @@ func TestDBSettingsJobsAndFTS5(t *testing.T) {
 	if err := reopened2.RecordConversationArtifacts("local-1", "job-art-1", "Gerei o gráfico e o relatório.", []string{"chart.png", "relatorio.pdf", "chart.png"}); err != nil {
 		t.Fatalf("RecordConversationArtifacts failed: %v", err)
 	}
+	if err := reopened2.RecordConversationInputAttachments("local-1", "job-art-1", "Analise o print anexo", []string{"input.png", "spec.txt", "input.png"}); err != nil {
+		t.Fatalf("RecordConversationInputAttachments failed: %v", err)
+	}
 	arts, err := reopened2.ListConversationArtifacts("local-1")
-	if err != nil || len(arts) != 1 || len(arts[0].Filenames) != 2 {
+	if err != nil || len(arts) != 2 || arts[0].Kind != "outbox" || len(arts[0].Filenames) != 2 || arts[1].Kind != "inbox" || len(arts[1].Filenames) != 2 {
 		t.Fatalf("ListConversationArtifacts failed: %+v err=%v", arts, err)
 	}
 }
