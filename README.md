@@ -152,4 +152,4 @@ GATEWAY_MODE=standalone go run ./cmd/agy-gateway
 ---
 
 ## License
-MIT License. Feel free to fork, customize, and contribute!
+[MIT License](./LICENSE). Feel free to fork, customize, and contribute!
