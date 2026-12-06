@@ -113,12 +113,22 @@ export async function fetchTelemetry(): Promise<TelemetryData> {
   return res.json();
 }
 
+export interface OptionalModuleStatus {
+  id: string;
+  env_flag: string;
+  package_dir: string;
+  description?: string;
+  enabled: boolean;
+  registered: boolean;
+}
+
 export async function fetchFeatures(): Promise<{
   version: string;
   mode?: string;
   host_name?: string;
   dirs?: { inbox: string; outbox: string };
   features: Record<string, any>;
+  optional_modules?: Record<string, OptionalModuleStatus>;
 }> {
   const res = await fetch('/api/features');
   return res.json();
