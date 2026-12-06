@@ -5,13 +5,16 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/config"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/db"
+	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/events"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/runner"
 )
 
@@ -182,5 +185,81 @@ func TestRecordToolTimelineStep(t *testing.T) {
 	recordToolTimelineStep(&timeline, starts, "run_command", "git status", "DONE")
 	if len(timeline) != 1 || timeline[0].State != "DONE" || timeline[0].DurationMs < 1 {
 		t.Fatalf("expected updated DONE entry with duration, got %+v", timeline)
+	}
+}
+
+func TestManagerPublishesCoreEventsToBus(t *testing.T) {
+	tmpDir := t.TempDir()
+	outboxDir := filepath.Join(tmpDir, "outbox")
+	if err := os.MkdirAll(outboxDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := db.Open(filepath.Join(tmpDir, "gateway.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	cfg := config.GatewaySettings{
+		Mode: "standalone",
+		Dirs: config.AppDirs{
+			DataDir:   tmpDir,
+			CacheDir:  tmpDir,
+			InboxDir:  filepath.Join(tmpDir, "inbox"),
+			OutboxDir: outboxDir,
+		},
+	}
+	bus := events.NewBus()
+	mgr := NewManager(cfg, store, runner.Create(cfg))
+	mgr.SetEventBus(bus)
+
+	var mu sync.Mutex
+	var completed []events.JobEvent
+	var failed []events.JobEvent
+	var outboxEvs []events.OutboxFileEvent
+
+	bus.OnJobCompleted(func(_ context.Context, ev events.JobEvent) {
+		mu.Lock()
+		completed = append(completed, ev)
+		mu.Unlock()
+	})
+	bus.OnJobFailed(func(_ context.Context, ev events.JobEvent) {
+		mu.Lock()
+		failed = append(failed, ev)
+		mu.Unlock()
+	})
+	bus.OnOutboxFileCreated(func(_ context.Context, ev events.OutboxFileEvent) {
+		mu.Lock()
+		outboxEvs = append(outboxEvs, ev)
+		mu.Unlock()
+	})
+
+	before := mgr.snapshotOutbox(context.Background())
+	if err := os.WriteFile(filepath.Join(outboxDir, "summary.pdf"), []byte("%PDF-1.4\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	newFiles := mgr.collectAndRecordOutbox(context.Background(), "conv-1", "job-ok", "Pronto", before)
+	if len(newFiles) != 1 || newFiles[0] != "summary.pdf" {
+		t.Fatalf("unexpected outbox files: %v", newFiles)
+	}
+
+	mgr.notifyJobResult("job-ok", "conv-1", "completed", "AGY Concluído", "Tudo certo", newFiles, false)
+	if _, err := store.CreateJob("job-err", nil, "agy", "gemini-4-hydrogen-high", "copilot", "falha"); err != nil {
+		t.Fatal(err)
+	}
+	mgr.failJob("job-err", "conv-1", context.Background(), "429 quota exceeded")
+	bus.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(outboxEvs) != 1 || outboxEvs[0].Filename != "summary.pdf" || outboxEvs[0].JobID != "job-ok" {
+		t.Fatalf("expected OnOutboxFileCreated for summary.pdf, got %+v", outboxEvs)
+	}
+	if len(completed) != 1 || completed[0].JobID != "job-ok" || len(completed[0].OutboxFiles) != 1 {
+		t.Fatalf("expected OnJobCompleted with outbox files, got %+v", completed)
+	}
+	if len(failed) != 1 || failed[0].JobID != "job-err" || !failed[0].QuotaExceeded {
+		t.Fatalf("expected OnJobFailed with quota_exceeded=true, got %+v", failed)
 	}
 }
