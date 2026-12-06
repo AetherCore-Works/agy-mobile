@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"mime/multipart"
@@ -11,11 +12,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/config"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/db"
+	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/events"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/jobs"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/runner"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/wol"
@@ -1318,5 +1321,109 @@ func TestWorkspacesHandoffAndBriefingAPI(t *testing.T) {
 	mux.ServeHTTP(briefRec, httptest.NewRequest(http.MethodPost, "/api/briefing/morning", strings.NewReader(`{"send_notify":false,"schedule_cron":true}`)))
 	if briefRec.Code != http.StatusOK || !strings.Contains(briefRec.Body.String(), `"scheduled":true`) {
 		t.Fatalf("POST /api/briefing/morning status=%d body=%s", briefRec.Code, briefRec.Body.String())
+	}
+}
+
+type stubWatchdogRunner struct {
+	runner.Runner
+	online bool
+	name   string
+}
+
+func (s *stubWatchdogRunner) CheckOnline(_ context.Context, _ time.Duration) bool { return s.online }
+func (s *stubWatchdogRunner) HostName(_ context.Context) string                   { return s.name }
+
+func TestWatchdogHostStatusEventAndOptionalModulesFeatures(t *testing.T) {
+	bus := events.NewBus()
+	var mu sync.Mutex
+	var transitions []events.HostStatusEvent
+	unsub := bus.OnHostStatusChanged(func(_ context.Context, ev events.HostStatusEvent) {
+		mu.Lock()
+		transitions = append(transitions, ev)
+		mu.Unlock()
+	})
+	defer unsub()
+
+	wd := &watchdogState{}
+	wd.setEventBus(bus)
+	stub := &stubWatchdogRunner{name: "workstation-1", online: true}
+
+	// First probe establishes baseline; second identical probe emits nothing.
+	wd.probe(context.Background(), stub)
+	wd.probe(context.Background(), stub)
+	// Transition online -> offline emits one event.
+	stub.online = false
+	wd.probe(context.Background(), stub)
+	bus.Wait()
+	// Transition offline -> online emits a second event.
+	stub.online = true
+	wd.probe(context.Background(), stub)
+	bus.Wait()
+
+	mu.Lock()
+	got := append([]events.HostStatusEvent(nil), transitions...)
+	mu.Unlock()
+	if len(got) != 2 {
+		t.Fatalf("expected 2 host status transitions, got %d (%+v)", len(got), got)
+	}
+	if got[0].Online || got[0].DowntimeEvents != 1 || got[0].HostName != "workstation-1" {
+		t.Fatalf("unexpected first transition: %+v", got[0])
+	}
+	if !got[1].Online || got[1].PreviousOnline == nil || *got[1].PreviousOnline {
+		t.Fatalf("unexpected second transition: %+v", got[1])
+	}
+
+	// Default /api/features must expose optional_modules with ENABLE_DEVHUB=false.
+	muxDefault, _, _ := newTestServerWithEnv(t, map[string]string{
+		"ENABLE_COCKPIT": "false",
+		"COCKPIT_URL":    "",
+		"ENABLE_DEVHUB":  "false",
+	})
+	recDefault := httptest.NewRecorder()
+	muxDefault.ServeHTTP(recDefault, httptest.NewRequest(http.MethodGet, "/api/features", nil))
+	if recDefault.Code != http.StatusOK {
+		t.Fatalf("GET /api/features status=%d", recDefault.Code)
+	}
+	var featDefault struct {
+		OptionalModules map[string]struct {
+			ID         string `json:"id"`
+			EnvFlag    string `json:"env_flag"`
+			PackageDir string `json:"package_dir"`
+			Enabled    bool   `json:"enabled"`
+			Registered bool   `json:"registered"`
+		} `json:"optional_modules"`
+	}
+	if err := json.Unmarshal(recDefault.Body.Bytes(), &featDefault); err != nil {
+		t.Fatalf("unmarshal features failed: %v", err)
+	}
+	dh := featDefault.OptionalModules["devhub"]
+	if dh.EnvFlag != "ENABLE_DEVHUB" || dh.PackageDir != "packages/devhub" || dh.Enabled || dh.Registered {
+		t.Fatalf("unexpected default devhub status: %+v", dh)
+	}
+	ck := featDefault.OptionalModules["cockpit"]
+	if ck.EnvFlag != "ENABLE_COCKPIT" || ck.PackageDir != "packages/cockpit" || ck.Enabled {
+		t.Fatalf("unexpected default cockpit status: %+v", ck)
+	}
+
+	// Enabling ENABLE_DEVHUB=true registers its Event Bus subscriber without coupling Core.
+	muxDevHub, _, _ := newTestServerWithEnv(t, map[string]string{
+		"ENABLE_DEVHUB": "true",
+	})
+	recDevHub := httptest.NewRecorder()
+	muxDevHub.ServeHTTP(recDevHub, httptest.NewRequest(http.MethodGet, "/api/features", nil))
+	if recDevHub.Code != http.StatusOK {
+		t.Fatalf("GET /api/features (devhub) status=%d", recDevHub.Code)
+	}
+	var featDevHub struct {
+		OptionalModules map[string]struct {
+			Enabled    bool `json:"enabled"`
+			Registered bool `json:"registered"`
+		} `json:"optional_modules"`
+	}
+	if err := json.Unmarshal(recDevHub.Body.Bytes(), &featDevHub); err != nil {
+		t.Fatalf("unmarshal devhub features failed: %v", err)
+	}
+	if !featDevHub.OptionalModules["devhub"].Enabled || !featDevHub.OptionalModules["devhub"].Registered {
+		t.Fatalf("expected devhub enabled and registered when ENABLE_DEVHUB=true, got %+v", featDevHub.OptionalModules["devhub"])
 	}
 }

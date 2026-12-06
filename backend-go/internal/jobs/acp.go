@@ -807,7 +807,7 @@ func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner,
 	_ = m.store.UpdateJob(jobID, strPtrOrNil(currentConvID), &doneStatus, nil)
 
 	m.recordJobOutcome(jobID, currentConvID, "completed", "", toolsSnapshot)
-	m.notifyJobResult(jobID, currentConvID, "completed", "AGY Concluído", fmt.Sprintf("Sessão finalizada (%s).", selectedModel), "default")
+	m.notifyJobResult(jobID, currentConvID, "completed", "AGY Concluído", fmt.Sprintf("Sessão finalizada (%s).", selectedModel), newOutbox, false)
 	return true
 }
 
@@ -1101,7 +1101,7 @@ func (m *Manager) handleACPServerRequest(ctx context.Context, client *acpClient,
 			"message":    msgText,
 			"questions":  questions,
 		})
-		go m.sendNtfy("AGY aguarda resposta", msgText, "", "high")
+		m.publishInteractionNeeded(ctx, jobID, "", "question", "AGY aguarda resposta", msgText)
 
 		select {
 		case reply := <-ch:
@@ -1167,7 +1167,7 @@ func (m *Manager) handleACPServerRequest(ctx context.Context, client *acpClient,
 			evPayload["diffs"] = diffs
 		}
 		m.emitEvent(jobID, "approval_needed", evPayload)
-		go m.sendNtfy("AGY aguarda aprovação", fmt.Sprintf("%s: %s", toolName, truncateStr(cmdPreview, 120)), "", "high")
+		m.publishInteractionNeeded(ctx, jobID, "", "approval", "AGY aguarda aprovação", fmt.Sprintf("%s: %s", toolName, truncateStr(cmdPreview, 120)))
 
 		var timer *time.Timer
 		var timerCh <-chan time.Time

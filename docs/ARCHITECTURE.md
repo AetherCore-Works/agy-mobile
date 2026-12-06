@@ -70,8 +70,10 @@ flowchart TD
 - **`internal/botbridge/`**: Messaging bridges — full Telegram integration (`polling` + `webhook`, chunking, Inbox media download, Whisper transcription, Outbox file delivery) plus WhatsApp/Discord adapters.
 - **`internal/config/`**: Env/dotenv loader with cross-OS path defaults (`gateway`, `standalone`, `ide-bridge`).
 - **`internal/db/`**: Zero-CGO SQLite (`modernc.org/sqlite`) in `WAL` mode, schema migrations, prepared queries, and `FTS5` search.
+- **`internal/events/`**: Lightweight, panic-isolated in-process Core Event Bus (`OnJobCompleted`, `OnJobFailed`, `OnOutboxFileCreated`, `OnHostStatusChanged`, `OnInteractionNeeded`) decoupling publishers from optional subscribers.
 - **`internal/evolution/`**: Telemetry analyzer, `ai-memory` Streamable HTTP MCP client, and `ollama-worker` integration *(experimental / on hold)*.
-- **`internal/jobs/`**: Bidirectional `agy acp` JSON-RPC session manager (`InteractiveQuestionCard` / `RespondRequest`) with resilient `agy -p --output-format stream-json` fallback and `429 RESOURCE_EXHAUSTED` detection.
+- **`internal/jobs/`**: Bidirectional `agy acp` JSON-RPC session manager (`InteractiveQuestionCard` / `RespondRequest`) with resilient `agy -p --output-format stream-json` fallback, `429 RESOURCE_EXHAUSTED` detection, and Event Bus publishing (zero direct notification coupling).
+- **`internal/modules/`**: Standardized optional package contract (`packages/<modulo>/`, `ENABLE_<MODULO>=false`), `Registry` exposed via `/api/features`, and reusable `EventSubscriber` bridge for sidecars such as DevHub.
 - **`internal/runner/`**: `LocalRunner` and `SSHRunner` abstraction with dynamic multi-host switching (`SetActiveHost`) and GPU/RAM/CPU telemetry.
 - **`internal/web/`**: `//go:embed` static server for the compiled Svelte 5 PWA and shareable HTML conversation snapshots.
 - **`internal/wol/`**: UDP port 9 Wake-on-LAN Magic Packet sender.
@@ -121,6 +123,7 @@ Configured with `WAL` mode, `synchronous=NORMAL`, 10s busy timeout, and single-w
 | Wake-on-LAN | `internal/wol/` | **Core (Opt-in)** | `ENABLE_WOL=true` |
 | Touch Terminal (`xterm.js`) | `Dockerfile.ttyd` + WS Proxy | **Optional Sidecar** | `ENABLE_TERMINAL=true` |
 | Telegram Bot Bridge | `internal/botbridge/telegram.go` | **Optional (Ready)** | `ENABLE_TELEGRAM_BOT=true` |
-| Aegys Outbound Alerts | `internal/automation/notifier.go` | **Optional (Ready)** | `AEGYS_NOTIFY_URL` |
+| Aegys Outbound Alerts | `internal/automation/subscribers.go` | **Optional (Event Subscriber)** | `AEGYS_NOTIFY_URL` |
+| DevHub Optional Package | `packages/devhub/` + `internal/modules/` | **Optional (Event Subscriber)** | `ENABLE_DEVHUB=false` (`DEVHUB_URL`) |
 | Voice Transcription | `POST /api/transcribe` | **Optional (Ready)** | `ENABLE_WHISPER=true` |
 | Evolution Loop | `internal/evolution/` | **Experimental (On Hold)** | `ENABLE_EVOLUTION=true` (`ENABLE_AI_MEMORY=false`) |

@@ -33,9 +33,11 @@ import (
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/config"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/db"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/doctor"
+	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/events"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/evolution"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/jobs"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/memory"
+	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/modules"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/runner"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/toolhub"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/web"
@@ -103,6 +105,7 @@ type wolRequest struct {
 
 type watchdogState struct {
 	mu             sync.RWMutex
+	bus            *events.Bus
 	Online         *bool   `json:"online"`
 	LastChecked    *string `json:"last_checked"`
 	LastSeenOnline *string `json:"last_seen_online"`
@@ -110,13 +113,26 @@ type watchdogState struct {
 	DowntimeEvents int     `json:"downtime_events"`
 }
 
+func (w *watchdogState) setEventBus(bus *events.Bus) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.bus = bus
+	w.mu.Unlock()
+}
+
 func (w *watchdogState) probe(ctx context.Context, r runner.Runner) {
 	online := r.CheckOnline(ctx, 1500*time.Millisecond)
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	prev := w.Online
+	var prevCopy *bool
+	if prev != nil {
+		v := *prev
+		prevCopy = &v
+	}
 	w.Online = &online
 	w.LastChecked = &nowISO
 	w.UptimeChecks++
@@ -124,6 +140,19 @@ func (w *watchdogState) probe(ctx context.Context, r runner.Runner) {
 		w.LastSeenOnline = &nowISO
 	} else if prev != nil && *prev {
 		w.DowntimeEvents++
+	}
+	changed := prevCopy != nil && *prevCopy != online
+	downtime := w.DowntimeEvents
+	bus := w.bus
+	w.mu.Unlock()
+
+	if changed && bus != nil {
+		bus.PublishHostStatusChanged(ctx, events.HostStatusEvent{
+			HostName:       r.HostName(ctx),
+			Online:         online,
+			PreviousOnline: prevCopy,
+			DowntimeEvents: downtime,
+		})
 	}
 }
 
@@ -228,13 +257,43 @@ func newCockpitProxy(cockpitURL, token string) http.Handler {
 	}
 }
 
+func buildOptionalModulesRegistry(cfg config.GatewaySettings, bus *events.Bus) *modules.Registry {
+	reg := modules.NewRegistry(bus)
+	cockpitEnabled, _ := cfg.Mods["cockpit"].(bool)
+	_ = reg.Register(modules.Spec{
+		ID:          "cockpit",
+		EnvFlag:     "ENABLE_COCKPIT",
+		PackageDir:  "packages/cockpit",
+		Description: "Workstation telemetry, processes, Docker and protected power controls sidecar",
+		Enabled:     cockpitEnabled,
+	})
+	devhubEnabled, _ := cfg.Mods["devhub"].(bool)
+	devhubSub := modules.NewEventSubscriber("devhub", cfg.DevHubURL, cfg.DevHubToken, 50, nil)
+	_ = reg.Register(modules.Spec{
+		ID:          "devhub",
+		EnvFlag:     "ENABLE_DEVHUB",
+		PackageDir:  "packages/devhub",
+		Description: "Optional Developer Hub event subscriber and workspace panel",
+		Enabled:     devhubEnabled,
+		Register:    devhubSub.Attach,
+	})
+	return reg
+}
+
 func buildMux(cfg config.GatewaySettings, store *db.GatewayDB, r runner.Runner, mgr *jobs.Manager, wd *watchdogState) *http.ServeMux {
+	eventBus := events.NewBus()
 	notifier := automation.NewNotifier(store)
-	mgr.OnJobFinish = notifier.HandleJobFinish
+	if mgr != nil {
+		mgr.SetEventBus(eventBus)
+	}
+	if wd != nil {
+		wd.setEventBus(eventBus)
+	}
+	notifier.RegisterEventBusSubscribers(eventBus)
 	evo := evolution.NewService(cfg, store, r, notifier)
 	sched := automation.NewScheduler(cfg, store, r, mgr, notifier)
 	sched.OnEvolutionTick = evo.RunScheduled
-	return buildAppMux(cfg, store, r, mgr, wd, notifier, sched, evo)
+	return buildAppMuxWithBus(cfg, store, r, mgr, wd, notifier, sched, evo, auth.NewManager(cfg, store), eventBus, nil)
 }
 
 func buildProtectedHandler(
@@ -305,7 +364,29 @@ func buildAppMuxWithAuth(
 	evo *evolution.Service,
 	authMgr *auth.Manager,
 ) *http.ServeMux {
+	return buildAppMuxWithBus(cfg, store, r, mgr, wd, notifier, sched, evo, authMgr, nil, nil)
+}
+
+func buildAppMuxWithBus(
+	cfg config.GatewaySettings,
+	store *db.GatewayDB,
+	r runner.Runner,
+	mgr *jobs.Manager,
+	wd *watchdogState,
+	notifier *automation.Notifier,
+	sched *automation.Scheduler,
+	evo *evolution.Service,
+	authMgr *auth.Manager,
+	eventBus *events.Bus,
+	modRegistry *modules.Registry,
+) *http.ServeMux {
 	syncActiveHostRunner(cfg, store, r)
+	if eventBus == nil {
+		eventBus = events.NewBus()
+	}
+	if modRegistry == nil {
+		modRegistry = buildOptionalModulesRegistry(cfg, eventBus)
+	}
 	var memStore *memory.Store
 	if store != nil && store.RawDB() != nil {
 		memStore, _ = memory.NewStore(store.RawDB())
@@ -338,7 +419,8 @@ func buildAppMuxWithAuth(
 				"inbox":  cfg.Dirs.InboxDir,
 				"outbox": cfg.Dirs.OutboxDir,
 			},
-			"features": modsCopy,
+			"features":         modsCopy,
+			"optional_modules": modRegistry.Map(),
 		})
 	})
 
@@ -1923,11 +2005,14 @@ func main() {
 	}
 	defer store.Close()
 
+	eventBus := events.NewBus()
 	execRunner := runner.Create(cfg)
 	jobMgr := jobs.NewManager(cfg, store, execRunner)
-	wd := &watchdogState{}
+	jobMgr.SetEventBus(eventBus)
+	wd := &watchdogState{bus: eventBus}
 	notifier := automation.NewNotifier(store)
-	jobMgr.OnJobFinish = notifier.HandleJobFinish
+	unsubAlerts := notifier.RegisterEventBusSubscribers(eventBus)
+	modRegistry := buildOptionalModulesRegistry(cfg, eventBus)
 	evo := evolution.NewService(cfg, store, execRunner, notifier)
 	sched := automation.NewScheduler(cfg, store, execRunner, jobMgr, notifier)
 	sched.OnEvolutionTick = evo.RunScheduled
@@ -1956,9 +2041,11 @@ func main() {
 		}()
 	}
 
+	authMgr := auth.NewManager(cfg, store)
+	appMux := buildAppMuxWithBus(cfg, store, execRunner, jobMgr, wd, notifier, sched, evo, authMgr, eventBus, modRegistry)
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           buildProtectedHandlerWithEvolution(cfg, store, execRunner, jobMgr, wd, notifier, sched, evo),
+		Handler:           auth.SecurityHeadersMiddleware(authMgr.Middleware(appMux)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -1990,5 +2077,8 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(ctx)
+	modRegistry.Close()
+	unsubAlerts()
+	eventBus.Wait()
 	log.Println("AGY Mobile Gateway stopped cleanly")
 }

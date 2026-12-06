@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net/http"
-	"os"
 	"path"
 	"strings"
 	"sync"
@@ -17,6 +15,7 @@ import (
 
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/config"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/db"
+	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/events"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/memory"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/runner"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/toolhub"
@@ -112,10 +111,12 @@ type Manager struct {
 	cfg          config.GatewaySettings
 	store        *db.GatewayDB
 	runner       runner.Runner
+	bus          *events.Bus
 	toolhub      *toolhub.Hub
 	memStore     *memory.Store
 	extMemActive func(context.Context) bool
 
+	// Deprecated: prefer SetEventBus with OnJobCompleted/OnJobFailed subscribers.
 	OnJobFinish func(JobFinishNotice)
 
 	mu           sync.Mutex
@@ -136,6 +137,13 @@ func NewManager(cfg config.GatewaySettings, store *db.GatewayDB, r runner.Runner
 		meta:         map[string]jobRunMeta{},
 		interactions: map[string]map[string]chan RespondRequest{},
 	}
+}
+
+// SetEventBus attaches the Core Event Bus so job/outbox lifecycle events are published without coupling channels into Manager.
+func (m *Manager) SetEventBus(bus *events.Bus) {
+	m.mu.Lock()
+	m.bus = bus
+	m.mu.Unlock()
 }
 
 // SetToolHub attaches the optional Central Tool Hub for Ollama function calling.
@@ -453,6 +461,22 @@ func (m *Manager) collectAndRecordOutbox(ctx context.Context, convID, jobID, sni
 	newOutbox := m.detectNewOutboxFiles(ctx, before)
 	if len(newOutbox) > 0 && strings.TrimSpace(convID) != "" {
 		_ = m.store.RecordConversationArtifacts(convID, jobID, snippet, newOutbox)
+	}
+	if len(newOutbox) > 0 {
+		m.mu.Lock()
+		bus := m.bus
+		m.mu.Unlock()
+		if bus != nil {
+			for _, fname := range newOutbox {
+				bus.PublishOutboxFileCreated(ctx, events.OutboxFileEvent{
+					Filename:       fname,
+					Filenames:      append([]string(nil), newOutbox...),
+					JobID:          jobID,
+					ConversationID: convID,
+					Snippet:        snippet,
+				})
+			}
+		}
 	}
 	return newOutbox
 }
@@ -798,7 +822,7 @@ func (m *Manager) runOllamaJob(ctx context.Context, jobID, convID, userPrompt, a
 		preview = "Tarefa finalizada."
 	}
 	m.recordJobOutcome(jobID, convID, "completed", "", nil)
-	m.notifyJobResult(jobID, convID, "completed", "AGY (Local) Concluído", preview, "default")
+	m.notifyJobResult(jobID, convID, "completed", "AGY (Local) Concluído", preview, nil, false)
 }
 
 func (m *Manager) runAGYJob(ctx context.Context, jobID string, convID *string, opts agyRunOptions) {
@@ -847,6 +871,7 @@ func (m *Manager) runAGYJob(ctx context.Context, jobID string, convID *string, o
 	toolTimeline := []ToolTimelineEntry{}
 	toolStarts := map[string]time.Time{}
 	var respPreview strings.Builder
+	var lastOutbox []string
 
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
@@ -960,6 +985,7 @@ func (m *Manager) runAGYJob(ctx context.Context, jobID string, convID *string, o
 				snippet = respPreview.String()
 			}
 			newOutbox := m.collectAndRecordOutbox(ctx, currentConvID, jobID, snippet, beforeOutbox)
+			lastOutbox = newOutbox
 			m.emitEvent(jobID, "done", map[string]any{
 				"type":            "done",
 				"conversation_id": nullableStr(currentConvID),
@@ -995,6 +1021,7 @@ func (m *Manager) runAGYJob(ctx context.Context, jobID string, convID *string, o
 		summary := formatToolsSummary(executedTools)
 		m.emitEvent(jobID, "delta", map[string]any{"type": "delta", "text": summary})
 		newOutbox := m.collectAndRecordOutbox(ctx, currentConvID, jobID, summary, beforeOutbox)
+		lastOutbox = newOutbox
 		m.emitEvent(jobID, "done", map[string]any{
 			"type":            "done",
 			"conversation_id": nullableStr(currentConvID),
@@ -1007,6 +1034,7 @@ func (m *Manager) runAGYJob(ctx context.Context, jobID string, convID *string, o
 		_ = m.store.UpdateJob(jobID, strPtrOrNil(currentConvID), &doneStatus, nil)
 	} else if jobRecord != nil && jobRecord.Status == "running" {
 		newOutbox := m.collectAndRecordOutbox(ctx, currentConvID, jobID, respPreview.String(), beforeOutbox)
+		lastOutbox = newOutbox
 		m.emitEvent(jobID, "done", map[string]any{
 			"type":            "done",
 			"conversation_id": nullableStr(currentConvID),
@@ -1020,7 +1048,7 @@ func (m *Manager) runAGYJob(ctx context.Context, jobID string, convID *string, o
 	}
 
 	m.recordJobOutcome(jobID, currentConvID, "completed", "", executedTools)
-	m.notifyJobResult(jobID, currentConvID, "completed", "AGY Concluído", fmt.Sprintf("Sessão finalizada (%s).", selectedModel), "default")
+	m.notifyJobResult(jobID, currentConvID, "completed", "AGY Concluído", fmt.Sprintf("Sessão finalizada (%s).", selectedModel), lastOutbox, false)
 }
 
 // ToolTimelineEntry represents a structured tool execution step for the chat timeline UI.
@@ -1118,22 +1146,61 @@ func (m *Manager) failJob(jobID, convID string, ctx context.Context, msg string)
 		if quotaExceeded {
 			title = "AGY Cota Atingida"
 		}
-		m.notifyJobResult(jobID, convID, "error", title, msg, "high")
+		m.notifyJobResult(jobID, convID, "error", title, msg, nil, quotaExceeded)
 	}
 }
 
-func (m *Manager) notifyJobResult(jobID, convID, status, ntfyTitle, summary, ntfyPriority string) {
+func (m *Manager) publishInteractionNeeded(ctx context.Context, jobID, convID, kind, title, message string) {
+	m.mu.Lock()
+	bus := m.bus
+	m.mu.Unlock()
+	if bus == nil {
+		return
+	}
+	bus.PublishInteractionNeeded(ctx, events.InteractionEvent{
+		JobID:          jobID,
+		ConversationID: convID,
+		Kind:           kind,
+		Title:          title,
+		Message:        message,
+	})
+}
+
+func (m *Manager) notifyJobResult(jobID, convID, status, title, summary string, outboxFiles []string, quotaExceeded bool) {
 	m.mu.Lock()
 	meta, ok := m.meta[jobID]
 	delete(m.meta, jobID)
+	bus := m.bus
 	cb := m.OnJobFinish
 	m.mu.Unlock()
 
-	if cb != nil {
-		var elapsed time.Duration
-		if ok && !meta.startedAt.IsZero() {
-			elapsed = time.Since(meta.startedAt)
+	var elapsed time.Duration
+	if ok && !meta.startedAt.IsZero() {
+		elapsed = time.Since(meta.startedAt)
+	}
+
+	if bus != nil {
+		ev := events.JobEvent{
+			JobID:          jobID,
+			ConversationID: convID,
+			Engine:         meta.engine,
+			Model:          meta.model,
+			Status:         status,
+			Title:          title,
+			Summary:        summary,
+			QuotaExceeded:  quotaExceeded,
+			OutboxFiles:    append([]string(nil), outboxFiles...),
+			Elapsed:        elapsed,
 		}
+		if status == "error" {
+			ev.Error = summary
+			bus.PublishJobFailed(context.Background(), ev)
+		} else {
+			bus.PublishJobCompleted(context.Background(), ev)
+		}
+	}
+
+	if cb != nil {
 		go cb(JobFinishNotice{
 			JobID:          jobID,
 			ConversationID: convID,
@@ -1143,41 +1210,6 @@ func (m *Manager) notifyJobResult(jobID, convID, status, ntfyTitle, summary, ntf
 			Summary:        summary,
 			Elapsed:        elapsed,
 		})
-		return
-	}
-	go m.sendNtfy(ntfyTitle, summary, convID, ntfyPriority)
-}
-
-func (m *Manager) sendNtfy(title, message, convID, priority string) {
-	if enabled, _ := m.cfg.Mods["ntfy"].(bool); !enabled {
-		return
-	}
-	topic := strings.TrimSpace(os.Getenv("NTFY_TOPIC"))
-	if topic == "" {
-		return
-	}
-	baseURL := strings.TrimRight(os.Getenv("NTFY_URL"), "/")
-	if baseURL == "" {
-		baseURL = "https://ntfy.sh"
-	}
-	publicURL := strings.TrimRight(os.Getenv("PUBLIC_URL"), "/")
-
-	if len(message) > 500 {
-		message = message[:500]
-	}
-	req, err := http.NewRequest(http.MethodPost, fmt.Sprintf("%s/%s", baseURL, topic), strings.NewReader(message))
-	if err != nil {
-		return
-	}
-	req.Header.Set("Title", title)
-	req.Header.Set("Priority", priority)
-	if publicURL != "" && convID != "" {
-		req.Header.Set("Click", fmt.Sprintf("%s/?conv=%s", publicURL, convID))
-	}
-	client := &http.Client{Timeout: 4 * time.Second}
-	resp, err := client.Do(req)
-	if err == nil {
-		_ = resp.Body.Close()
 	}
 }
 

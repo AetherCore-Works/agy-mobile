@@ -128,17 +128,7 @@ func (n *Notifier) Dispatch(ctx context.Context, in AlertInput) DispatchResult {
 	}
 
 	cfg, _ := n.store.GetAlertConfig()
-	topic := strings.TrimSpace(cfg.NtfyTopic)
-	if topic == "" {
-		topic = strings.TrimSpace(os.Getenv("NTFY_TOPIC"))
-	}
-	ntfyURL := strings.TrimRight(cfg.NtfyURL, "/")
-	if ntfyURL == "" {
-		ntfyURL = strings.TrimRight(os.Getenv("NTFY_URL"), "/")
-	}
-	if ntfyURL == "" {
-		ntfyURL = "https://ntfy.sh"
-	}
+	ntfyURL, topic := resolveNtfyConfig(cfg)
 
 	allowNtfy := topic != "" && (in.SendNtfy == nil || *in.SendNtfy)
 	if allowNtfy {
