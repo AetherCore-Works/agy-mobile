@@ -341,8 +341,20 @@
   background-color: var(--accent-fg);
 }
 
+/* Plain-text User Message Body (prevents 8-space tab blowup & horizontal overflow) */
+.user-message-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  tab-size: 2;
+  text-align: left;
+}
+
 /* Markdown Styling */
 .markdown-body {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
   font-size: 0.94rem;
   line-height: 1.72;
   letter-spacing: 0.004em;
@@ -353,6 +365,8 @@
 
 /* Code Snippets & Inline Code */
 .markdown-body .code-block {
+  max-width: 100%;
+  min-width: 0;
   margin: 0.95rem 0 1.1rem;
   border-radius: 0.75rem;
   border: 1px solid var(--border-subtle);
@@ -419,11 +433,14 @@
 }
 
 .markdown-body pre {
+  max-width: 100%;
+  min-width: 0;
   background: var(--code-bg);
   border: 1px solid var(--border-subtle);
   border-radius: 0.75rem;
   padding: 0.85rem 1rem;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   margin: 0.6rem 0;
   font-size: 0.8rem;
   line-height: 1.58;
@@ -566,11 +583,13 @@
 
 .markdown-body table {
   width: 100%;
+  max-width: 100%;
   border-collapse: collapse;
   margin: 1rem 0;
   font-size: 0.82rem;
   display: block;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
 }
 
 .markdown-body th,
@@ -597,6 +616,11 @@
   border: 1px solid var(--border-subtle);
   background: var(--code-bg);
 }
+.diff-lines {
+  max-width: 100%;
+  min-width: 0;
+  overscroll-behavior-x: contain;
+}
 .diff-summary {
   background: var(--bg-chip);
   color: var(--text-secondary);
@@ -606,12 +630,23 @@
 .diff-hunk { background: var(--diff-hunk-bg); color: var(--diff-hunk-fg); }
 .diff-ctx { color: var(--text-muted); }
 
-/* Clean Animations */
-.typing-cursor::after {
+/* Inline Streaming Cursor (attaches to the last leaf block to avoid a blank line jump) */
+.markdown-body.typing-cursor > p:last-child::after,
+.markdown-body.typing-cursor > h1:last-child::after,
+.markdown-body.typing-cursor > h2:last-child::after,
+.markdown-body.typing-cursor > h3:last-child::after,
+.markdown-body.typing-cursor > h4:last-child::after,
+.markdown-body.typing-cursor > blockquote:last-child > p:last-child::after,
+.markdown-body.typing-cursor > ul:last-child > li:last-child:not(:has(> p:last-child, > ul:last-child, > ol:last-child))::after,
+.markdown-body.typing-cursor > ol:last-child > li:last-child:not(:has(> p:last-child, > ul:last-child, > ol:last-child))::after,
+.markdown-body.typing-cursor > ul:last-child > li:last-child > p:last-child::after,
+.markdown-body.typing-cursor > ol:last-child > li:last-child > p:last-child::after,
+.markdown-body.typing-cursor > .code-block:last-child pre code::after,
+.markdown-body.typing-cursor > pre:last-child code::after {
   content: "";
   display: inline-block;
   width: 6px;
-  height: 1em;
+  height: 0.95em;
   background: var(--accent-fg);
   margin-left: 3px;
   vertical-align: text-bottom;
@@ -773,7 +808,8 @@ a[download]:active,
 @media (prefers-reduced-motion: reduce) {
   .animate-msg-in,
   .animate-shimmer,
-  .progress-fill::after {
+  .progress-fill::after,
+  .markdown-body.typing-cursor ::after {
     animation: none;
   }
   .ai-orb-spin {

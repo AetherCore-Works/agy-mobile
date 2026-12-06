@@ -41,8 +41,10 @@
   import {
     CHECK_ICON_SVG,
     COPY_ICON_SVG,
+    closeOpenMarkdownFence,
     copyTextSafe,
     extractCodeFromCopyButton,
+    normalizeUserMessageText,
     renderMarkdown,
   } from "../lib/markdown";
 
@@ -251,13 +253,18 @@
   let textareaEl = $state<HTMLTextAreaElement | null>(null);
   let showScrollBottomBtn = $state(false);
 
-  function handleChatScroll() {
-    if (!chatContainer) return;
+  function isNearChatBottom(threshold = 140): boolean {
+    if (!chatContainer) return true;
     const distanceFromBottom =
       chatContainer.scrollHeight -
       chatContainer.scrollTop -
       chatContainer.clientHeight;
-    showScrollBottomBtn = distanceFromBottom > 120;
+    return distanceFromBottom <= threshold;
+  }
+
+  function handleChatScroll() {
+    if (!chatContainer) return;
+    showScrollBottomBtn = !isNearChatBottom(120);
   }
 
   const builtinSlashCommands = [
@@ -340,10 +347,12 @@
     if (clamped > jobProgress) jobProgress = clamped;
   }
 
-  async function scrollToBottom() {
+  async function scrollToBottom(force = true) {
+    if (!force && !isNearChatBottom(140)) return;
     await tick();
     if (chatContainer) {
       chatContainer.scrollTop = chatContainer.scrollHeight;
+      showScrollBottomBtn = false;
     }
   }
 
@@ -540,7 +549,7 @@
                 56 + 40 * (1 - Math.exp(-deltaCharsCount / 520)),
               );
               liveStatus = "Digitando resposta...";
-              scrollToBottom();
+              void scrollToBottom(false);
             } else if (ev.type === "tool") {
               const tName = ev.name || "ferramenta";
               if (ev.name && !currentTools.includes(ev.name)) {
@@ -578,7 +587,7 @@
                 ev.state === "ACTIVE"
                   ? `Executando: ${tName}${preview}`
                   : `Concluído: ${tName}`;
-              scrollToBottom();
+              void scrollToBottom(false);
             } else if (ev.type === "question_needed") {
               questionNeeded = {
                 request_id: String(ev.request_id || ""),
@@ -670,7 +679,10 @@
               ) {
                 quotaExceededError = errText || "Limite de cota atingido.";
               }
-              messages[agentIdx].content += `\n\n> **Erro:** ${ev.error}`;
+              const baseContent = closeOpenMarkdownFence(messages[agentIdx].content);
+              messages[agentIdx].content = baseContent
+                ? `${baseContent}\n\n> **Erro:** ${ev.error}`
+                : `> **Erro:** ${ev.error}`;
               messages = messages;
             }
           } catch {
@@ -700,10 +712,14 @@
       jobProgress = 100;
       liveStatus = "Concluído";
       stopElapsedTimer();
-      scrollToBottom();
+      const shouldStickAfterFinish = isNearChatBottom(160);
+      void scrollToBottom(shouldStickAfterFinish);
       finishTimer = setTimeout(() => {
         if (activeJobId === jobId) {
           clearActiveJob();
+          if (shouldStickAfterFinish) {
+            void scrollToBottom(true);
+          }
         }
       }, 280);
     }
@@ -719,12 +735,12 @@
       attachedNames?: string[];
     },
   ) {
-    const text = promptText.trim();
+    const text = normalizeUserMessageText(promptText);
     if ((!text && filesToSend.length === 0) || isGenerating) return;
 
     const attachedNames = (opts?.attachedNames ?? []).filter(Boolean);
     const displayPrompt =
-      opts?.displayText?.trim() ||
+      normalizeUserMessageText(opts?.displayText ?? "") ||
       text ||
       (attachedNames.length > 0
         ? ""
@@ -1831,13 +1847,15 @@
       bind:this={chatContainer}
       onscroll={handleChatScroll}
       class="flex-1 overflow-y-auto px-3 {isSplitView
-        ? 'sm:px-4 py-3 sm:py-4'
-        : 'sm:px-6 py-4 sm:py-6'} overscroll-contain"
+        ? 'sm:px-4 pt-3 sm:pt-4 pb-6'
+        : 'sm:px-6 pt-4 sm:pt-6 pb-8'} overscroll-contain"
     >
       <div
         class="{isSplitView
           ? 'w-full'
-          : 'max-w-3xl lg:max-w-[820px] mx-auto w-full'} min-h-full flex flex-col space-y-4 sm:space-y-5"
+          : 'max-w-3xl lg:max-w-[820px] mx-auto w-full'} min-h-full flex flex-col space-y-4 sm:space-y-5 {messages.length > 0
+          ? 'pb-6 sm:pb-8'
+          : ''}"
       >
         {#if messages.length === 0}
           <div
@@ -1940,8 +1958,9 @@
             >
               {#if msg.role === "user"}
                 {@const userFiles = msg.attached_files ?? []}
+                {@const userText = normalizeUserMessageText(msg.content)}
                 <div
-                  class="max-w-[85%] sm:max-w-[78%] rounded-2xl rounded-br-sm bg-radial-[at_52%_-52%] from-primary/85 to-primary text-primary-foreground px-4 py-2.5 text-sm leading-relaxed break-words shadow-sm ring-1 ring-primary/30 theme-surface space-y-2"
+                  class="max-w-[85%] sm:max-w-[78%] min-w-0 rounded-2xl rounded-br-sm bg-radial-[at_52%_-52%] from-primary/85 to-primary text-primary-foreground px-4 py-2.5 text-sm leading-relaxed break-words shadow-sm ring-1 ring-primary/30 theme-surface space-y-2"
                 >
                   {#if userFiles.length > 0}
                     <div class="flex flex-wrap gap-2">
@@ -2003,13 +2022,13 @@
                       {/each}
                     </div>
                   {/if}
-                  {#if msg.content.trim()}
-                    <div class="whitespace-pre-wrap">{msg.content}</div>
+                  {#if userText}
+                    <div class="user-message-body">{userText}</div>
                   {/if}
                 </div>
               {:else}
                 <Card
-                  class="max-w-[96%] sm:max-w-[93%] min-w-0 rounded-2xl rounded-bl-sm px-4 py-3.5 {isSplitView
+                  class="max-w-[96%] sm:max-w-[93%] min-w-0 overflow-x-clip rounded-2xl rounded-bl-sm px-4 py-3.5 {isSplitView
                     ? 'sm:px-4 sm:py-3.5'
                     : 'sm:px-6 sm:py-5'}"
                 >
@@ -2074,7 +2093,7 @@
                         ? 'typing-cursor'
                         : ''}"
                     >
-                      {@html renderMarkdown(msg.content)}
+                      {@html renderMarkdown(msg.content, { streaming: isActiveBubble })}
                     </div>
                     {#if !isActiveBubble && (msg.content.trim() || (msg.outbox_files && msg.outbox_files.length > 0))}
                       <OutboxInlinePreview
@@ -2225,18 +2244,24 @@
       </div>
     </main>
 
+    {#if messages.length > 0}
+      <div
+        aria-hidden="true"
+        class="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-[var(--bg-app)] to-transparent z-10"
+      ></div>
+    {/if}
+
     {#if showScrollBottomBtn}
       <div
         transition:fly={{ y: 10, duration: 160, easing: cubicOut }}
-        class="absolute bottom-3 right-3 max-w-[calc(100%-1.5rem)] z-20"
+        class="absolute bottom-4 right-4 max-w-[calc(100%-2rem)] z-20"
       >
         <Button
           variant="outline"
           size="sm"
           data-scroll-bottom
           onclick={() => {
-            scrollToBottom();
-            showScrollBottomBtn = false;
+            void scrollToBottom(true);
           }}
           class="border-[var(--accent-border)] text-accent-foreground shadow-lg backdrop-blur-md"
           title="Ir para o fim da conversa"
@@ -2252,7 +2277,7 @@
   <div
     class="w-full px-2.5 {isSplitView
       ? 'sm:px-3 pb-2.5'
-      : 'sm:px-6 pb-[max(0.25rem,var(--safe-bottom-dynamic))] sm:pb-4'} pt-1 shrink-0"
+      : 'sm:px-6 pb-[max(0.35rem,var(--safe-bottom-dynamic))] sm:pb-4'} pt-2 shrink-0"
   >
     <div
       class="{isSplitView
