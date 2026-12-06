@@ -17,15 +17,15 @@ mdRenderer.code = ({ text, lang }: { text: string; lang?: string }) => {
       .map((line) => {
         const esc = escapeHtml(line) || ' ';
         if (line.startsWith('+') && !line.startsWith('+++')) {
-          return `<div class="diff-add px-3 whitespace-pre">${esc}</div>`;
+          return `<div class="diff-add px-3 whitespace-pre min-w-max">${esc}</div>`;
         }
         if (line.startsWith('-') && !line.startsWith('---')) {
-          return `<div class="diff-del px-3 whitespace-pre">${esc}</div>`;
+          return `<div class="diff-del px-3 whitespace-pre min-w-max">${esc}</div>`;
         }
         if (line.startsWith('@@')) {
-          return `<div class="diff-hunk px-3 font-semibold whitespace-pre">${esc}</div>`;
+          return `<div class="diff-hunk px-3 font-semibold whitespace-pre min-w-max">${esc}</div>`;
         }
-        return `<div class="diff-ctx px-3 whitespace-pre">${esc}</div>`;
+        return `<div class="diff-ctx px-3 whitespace-pre min-w-max">${esc}</div>`;
       })
       .join('');
     return `<details open class="code-block diff-box"><summary class="code-block-header cursor-pointer"><span class="code-lang">Diff Visual</span><button type="button" class="code-copy-btn" data-copy-code title="Copiar diff">${COPY_ICON_SVG}<span>Copiar</span></button></summary><div class="diff-lines overflow-x-auto text-[11.5px] font-mono py-2 leading-5">${linesHtml}</div></details>`;
@@ -60,18 +60,179 @@ const INLINE_LATEX_SYMBOLS: Record<string, string> = {
 };
 
 /**
+ * Normalizes plain-text user messages so pasted/reloaded multiline snippets
+ * never display spurious leading blank lines or mismatched initial indentation
+ * under `white-space: pre-wrap`.
+ */
+export function normalizeUserMessageText(raw: string): string {
+  if (!raw) return '';
+  const unified = raw.replace(/\r\n?/g, '\n');
+  const lines = unified.split('\n');
+
+  let start = 0;
+  while (start < lines.length && lines[start].trim() === '') start++;
+  let end = lines.length - 1;
+  while (end >= start && lines[end].trim() === '') end--;
+  if (start > end) return '';
+
+  const sliced = lines.slice(start, end + 1);
+  if (sliced.length === 1) {
+    return sliced[0].trim();
+  }
+
+  let commonPrefix: string | null = null;
+  for (const line of sliced) {
+    if (line.trim() === '') continue;
+    const match = line.match(/^[ \t]*/);
+    const indent = match ? match[0] : '';
+    if (commonPrefix === null) {
+      commonPrefix = indent;
+    } else {
+      let k = 0;
+      const limit = Math.min(commonPrefix.length, indent.length);
+      while (k < limit && commonPrefix[k] === indent[k]) k++;
+      commonPrefix = commonPrefix.slice(0, k);
+    }
+    if (commonPrefix === '') break;
+  }
+
+  const prefixLen = commonPrefix ? commonPrefix.length : 0;
+  const dedented =
+    prefixLen > 0
+      ? sliced.map((line) => (line.trim() === '' ? '' : line.slice(prefixLen)))
+      : [...sliced];
+
+  dedented[0] = dedented[0].replace(/^[ \t]+/, '');
+  dedented[dedented.length - 1] = dedented[dedented.length - 1].replace(/[ \t]+$/, '');
+  return dedented.join('\n');
+}
+
+interface FenceState {
+  char: '`' | '~';
+  len: number;
+  indent: string;
+}
+
+function parseOpeningFence(line: string): FenceState | null {
+  const m = line.match(/^([ ]{0,3})(`{3,}|~{3,})([^\n]*)$/);
+  if (!m) return null;
+  const char = m[2][0] as '`' | '~';
+  const info = m[3];
+  // CommonMark: backtick fence info strings cannot contain backticks.
+  if (char === '`' && info.includes('`')) return null;
+  return { char, len: m[2].length, indent: m[1] };
+}
+
+function isClosingFence(line: string, fence: FenceState): boolean {
+  const m = line.match(/^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/);
+  if (!m) return false;
+  return m[1][0] === fence.char && m[1].length >= fence.len;
+}
+
+function isPartialClosingFence(line: string, fence: FenceState): boolean {
+  const m = line.match(/^[ ]{0,3}(`+|~+)[ \t]*$/);
+  if (!m) return false;
+  return m[1][0] === fence.char && m[1].length < fence.len;
+}
+
+function findOpenFence(lines: string[]): FenceState | null {
+  let openFence: FenceState | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!openFence) {
+      const opened = parseOpeningFence(line);
+      if (opened) {
+        openFence = opened;
+      }
+    } else if (isClosingFence(line, openFence)) {
+      openFence = null;
+    }
+  }
+  return openFence;
+}
+
+/**
+ * Ensures any still-open fenced code block is terminated before appending
+ * trailing Markdown (such as an error blockquote on stream abort).
+ */
+export function closeOpenMarkdownFence(raw: string): string {
+  if (!raw) return '';
+  const unified = raw.replace(/\r\n?/g, '\n');
+  const lines = unified.split('\n');
+  const openFence = findOpenFence(lines);
+  if (!openFence) return unified;
+  const lastIdx = lines.length - 1;
+  if (isPartialClosingFence(lines[lastIdx], openFence)) {
+    lines[lastIdx] = openFence.indent + openFence.char.repeat(openFence.len);
+  } else {
+    lines.push(openFence.indent + openFence.char.repeat(openFence.len));
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Stabilizes Markdown while streaming:
+ * - Normalizes CRLF and trims leading blank lines so no initial gap flashes.
+ * - Auto-closes still-open fenced code blocks (``` / ~~~) so unclosed code
+ *   never breaks layout or corrupts inline parsing.
+ * - Suppresses trailing partial fence delimiters (e.g. `` or ~~) mid-stream.
+ */
+export function prepareStreamingMarkdown(raw: string, streaming = false): string {
+  if (!raw) return '';
+  const unified = raw.replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+/, '');
+  if (!unified || !streaming) return unified;
+
+  const closed = closeOpenMarkdownFence(unified);
+  if (closed !== unified) {
+    return closed;
+  }
+
+  const lines = unified.split('\n');
+  if (/^[ ]{0,3}(?:``|~~)[ \t]*$/.test(lines[lines.length - 1])) {
+    lines.pop();
+    return lines.join('\n');
+  }
+
+  return unified;
+}
+
+/**
  * Replaces standalone inline LaTeX symbol tokens (e.g. $\rightarrow$ -> →)
- * outside fenced code blocks and inline code spans.
+ * outside fenced code blocks (``` / ~~~) and inline code spans.
  */
 function normalizeInlineLatexSymbols(text: string): string {
-  return text
-    .split(/(```[\s\S]*?```|`[^`\n]+`)/g)
-    .map((segment, idx) =>
-      idx % 2 === 1
-        ? segment
-        : segment.replace(/\$\s*(\\[a-zA-Z]+)\s*\$/g, (full, cmd) => INLINE_LATEX_SYMBOLS[cmd] ?? full),
-    )
-    .join('');
+  const lines = text.split('\n');
+  let openFence: FenceState | null = null;
+
+  return lines
+    .map((line) => {
+      if (!openFence) {
+        const opened = parseOpeningFence(line);
+        if (opened) {
+          openFence = opened;
+          return line;
+        }
+      } else {
+        if (isClosingFence(line, openFence)) {
+          openFence = null;
+        }
+        return line;
+      }
+
+      if (!line.includes('$')) return line;
+      return line
+        .split(/(`+[^`]*?`+)/g)
+        .map((segment, idx) =>
+          idx % 2 === 1
+            ? segment
+            : segment.replace(
+                /\$\s*(\\[a-zA-Z]+)\s*\$/g,
+                (full, cmd) => INLINE_LATEX_SYMBOLS[cmd] ?? full,
+              ),
+        )
+        .join('');
+    })
+    .join('\n');
 }
 
 const PURIFY_CONFIG = {
@@ -93,9 +254,10 @@ const PURIFY_CONFIG = {
   FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur', 'srcdoc'],
 };
 
-export function renderMarkdown(text: string): string {
-  const normalized = normalizeInlineLatexSymbols(text || '');
-  const rawHtml = marked.parse(normalized, { async: false, renderer: mdRenderer }) as string;
+export function renderMarkdown(text: string, opts?: { streaming?: boolean }): string {
+  const prepared = prepareStreamingMarkdown(text || '', Boolean(opts?.streaming));
+  const normalized = normalizeInlineLatexSymbols(prepared);
+  const rawHtml = marked.parse(normalized, { async: false, gfm: true, renderer: mdRenderer }) as string;
   return DOMPurify.sanitize(rawHtml, PURIFY_CONFIG);
 }
 
