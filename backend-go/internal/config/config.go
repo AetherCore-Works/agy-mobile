@@ -42,6 +42,8 @@ type GatewaySettings struct {
 	WhisperURL             string
 	CockpitURL             string
 	CockpitToken           string
+	DevHubURL              string
+	DevHubToken            string
 	IDEBridgeDir           string
 	IDEBridgeTimeoutSec    int
 	HitlApprovalTimeoutSec int
@@ -249,6 +251,8 @@ func Load() GatewaySettings {
 	whisperURL := envOr("WHISPER_URL", "")
 	cockpitURL := envOr("COCKPIT_URL", "")
 	cockpitToken := strings.TrimSpace(os.Getenv("COCKPIT_TOKEN"))
+	devhubURL := envOr("DEVHUB_URL", "")
+	devhubToken := strings.TrimSpace(os.Getenv("DEVHUB_TOKEN"))
 	bridgeDir := envOr("IDE_BRIDGE_DIR", filepath.Join(dirs.DataDir, "agy-bridge"))
 	tlsCertFile := envOr("TLS_CERT_FILE", "")
 	tlsKeyFile := envOr("TLS_KEY_FILE", "")
@@ -313,6 +317,7 @@ func Load() GatewaySettings {
 		"ntfy":         boolEnv("ENABLE_NTFY", false) || envOr("NTFY_TOPIC", "") != "",
 		"whisper":      boolEnv("ENABLE_WHISPER", false) || whisperURL != "",
 		"cockpit":      cockpitEnabled,
+		"devhub":       boolEnv("ENABLE_DEVHUB", false),
 		"automations":  true,
 		"evolution":    boolEnv("ENABLE_EVOLUTION", false),
 		"toolhub":      toolhubEnabled,
@@ -353,6 +358,8 @@ func Load() GatewaySettings {
 		WhisperURL:             whisperURL,
 		CockpitURL:             cockpitURL,
 		CockpitToken:           cockpitToken,
+		DevHubURL:              devhubURL,
+		DevHubToken:            devhubToken,
 		IDEBridgeDir:           bridgeDir,
 		IDEBridgeTimeoutSec:    bridgeTimeout,
 		HitlApprovalTimeoutSec: hitlTimeout,
