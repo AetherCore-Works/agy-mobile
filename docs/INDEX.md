@@ -10,6 +10,7 @@
 - [PULL_REQUEST_TEMPLATE.md](../.github/PULL_REQUEST_TEMPLATE.md): PR template capturing circumstances, changes, trade-offs, and verification.
 - [ARCHITECTURE.md](ARCHITECTURE.md): System topology Mermaid diagram, Go backend package map, and data flows (`v1.0.0`).
 - [INSTALL.md](INSTALL.md): Host, Docker, Raspberry Pi, and Cloudflare Tunnel installation guide.
+- [TOOLHUB.md](TOOLHUB.md): Central Tool Hub (UTCP / OpenAPI / `/mcp`) setup, templates, and security model.
 - [BACKLOG.md](BACKLOG.md): Active backlog items and issue tracking.
 - [ROADMAP-V2-CORE-PLATFORM.md](ROADMAP-V2-CORE-PLATFORM.md): Core platform roadmap (`v1.1`–`v1.4`).
 - [WINDOWS-AGY-ONBOARDING.md](WINDOWS-AGY-ONBOARDING.md): Windows workstation compute-node onboarding notes.
