@@ -9,6 +9,7 @@
   import { Input } from "../lib/components/ui/input/index.js";
   import { Tabs, TabsList, TabsTrigger } from "../lib/components/ui/tabs/index.js";
   import { loadOptionalCockpitPanel } from "../lib/optionalCockpit";
+  import { formatModelOptionLabel } from "../lib/models";
   import {
     deleteConversation,
     deleteWebAuthnCredential,
@@ -829,7 +830,7 @@
             class="w-full bg-[var(--bg-input)] border border-[var(--border-subtle)] rounded-xl px-3 py-2 text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-fg)]"
           >
             {#each models as m}
-              <option value={m.id}>{m.name} ({m.badge})</option>
+              <option value={m.id}>{formatModelOptionLabel(m)}</option>
             {/each}
           </select>
         </div>

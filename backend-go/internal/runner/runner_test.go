@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/config"
@@ -144,5 +145,26 @@ func TestParseAGYUsageJSON(t *testing.T) {
 	}
 	if emptyRep, err := ParseAGYUsageJSON([]byte(`{"status":"OK","command":{"name":"usage","data":{"groups":[]}}}`)); err == nil || emptyRep.Available {
 		t.Fatalf("expected unavailable report on empty groups, got rep=%+v err=%v", emptyRep, err)
+	}
+}
+
+func TestNormalizeSSHAGYArgs(t *testing.T) {
+	linuxTarget := sshTarget{osName: "linux", agyBin: "agy"}
+	if got := normalizeSSHAGYArgs(linuxTarget, []string{"--version"}); !reflect.DeepEqual(got, []string{"agy", "--version"}) {
+		t.Fatalf("expected [agy --version], got %v", got)
+	}
+	if got := normalizeSSHAGYArgs(linuxTarget, []string{"mcp", "list"}); !reflect.DeepEqual(got, []string{"agy", "mcp", "list"}) {
+		t.Fatalf("expected [agy mcp list], got %v", got)
+	}
+	if got := normalizeSSHAGYArgs(linuxTarget, []string{"agy", "acp"}); !reflect.DeepEqual(got, []string{"agy", "acp"}) {
+		t.Fatalf("expected [agy acp], got %v", got)
+	}
+
+	winTarget := sshTarget{osName: "windows", agyBin: `C:\agy\agy.exe`}
+	if got := normalizeSSHAGYArgs(winTarget, []string{"agy", "acp"}); !reflect.DeepEqual(got, []string{`C:\agy\agy.exe`, "acp"}) {
+		t.Fatalf("expected Windows agyBin substitution, got %v", got)
+	}
+	if got := normalizeSSHAGYArgs(winTarget, []string{"--version"}); !reflect.DeepEqual(got, []string{`C:\agy\agy.exe`, "--version"}) {
+		t.Fatalf("expected Windows agyBin prefix, got %v", got)
 	}
 }

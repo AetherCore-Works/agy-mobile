@@ -27,10 +27,12 @@
     fetchSettings,
     fetchSlashCommands,
     fetchStatus,
+    fetchToolHubApprovals,
     getAGYUsage,
     logoutSession,
     registerGatewayServiceWorker,
     rejectEvolutionProposal,
+    respondToolHubApproval,
     showBrowserNotification,
     triggerWol,
     updateSettings,
@@ -43,6 +45,7 @@
     type OutboxFile,
     type PermissionMode,
     type SlashCommandItem,
+    type ToolHubPendingApproval,
     type UsageReport,
   } from "./lib/api";
   import {
@@ -482,6 +485,7 @@
     } catch {
       // ignore
     }
+    void refreshToolHubApprovals();
   }
 
   async function refreshHosts() {
@@ -529,6 +533,11 @@
       clearInterval(statusInterval);
       statusInterval = null;
     }
+    if (toolhubApprovalPollTimer) {
+      clearInterval(toolhubApprovalPollTimer);
+      toolhubApprovalPollTimer = null;
+    }
+    toolhubApprovals = [];
     if (alertEventSource) {
       alertEventSource.close();
       alertEventSource = null;
@@ -548,9 +557,13 @@
   }
 
   let statusInterval: ReturnType<typeof setInterval> | null = null;
+  let toolhubApprovalPollTimer: ReturnType<typeof setInterval> | null = null;
   let alertEventSource: EventSource | null = null;
   let liveAlertToast = $state<AlertEvent | null>(null);
   let alertToastTimer: ReturnType<typeof setTimeout> | null = null;
+  let toolhubApprovals = $state<ToolHubPendingApproval[]>([]);
+  let toolhubApprovalBusyId = $state<string | null>(null);
+  let toolhubApprovalError = $state("");
   let deferredInstallPrompt = $state<BeforeInstallPromptEvent | null>(null);
   let browserNotifPerm = $state<NotificationPermission>(
     typeof window !== "undefined" && "Notification" in window
@@ -594,6 +607,60 @@
     }
   }
 
+  function syncToolHubApprovalPolling(hasPending: boolean) {
+    if (hasPending && !toolhubApprovalPollTimer) {
+      toolhubApprovalPollTimer = setInterval(() => {
+        void refreshToolHubApprovals();
+      }, 2000);
+    } else if (!hasPending && toolhubApprovalPollTimer) {
+      clearInterval(toolhubApprovalPollTimer);
+      toolhubApprovalPollTimer = null;
+    }
+  }
+
+  async function refreshToolHubApprovals() {
+    if (features.toolhub === false) {
+      toolhubApprovals = [];
+      syncToolHubApprovalPolling(false);
+      return;
+    }
+    try {
+      const items = await fetchToolHubApprovals();
+      toolhubApprovals = items;
+      if (items.length === 0) toolhubApprovalError = "";
+      syncToolHubApprovalPolling(items.length > 0);
+    } catch {
+      // ignore transient poll failures
+    }
+  }
+
+  async function handleToolHubApprovalDecision(id: string, approved: boolean) {
+    toolhubApprovalBusyId = id;
+    toolhubApprovalError = "";
+    try {
+      await respondToolHubApproval(id, approved);
+      if (liveAlertToast?.source === "toolhub") {
+        liveAlertToast = null;
+      }
+      await refreshToolHubApprovals();
+    } catch (e: any) {
+      toolhubApprovalError = e?.message || "Falha ao responder aprovação";
+      await refreshToolHubApprovals();
+    } finally {
+      toolhubApprovalBusyId = null;
+    }
+  }
+
+  function formatToolHubArgs(args?: Record<string, any>): string {
+    if (!args || Object.keys(args).length === 0) return "";
+    try {
+      const raw = JSON.stringify(args);
+      return raw.length > 220 ? raw.slice(0, 220) + "…" : raw;
+    } catch {
+      return "";
+    }
+  }
+
   function showLiveAlertToast(ev: AlertEvent) {
     liveAlertToast = ev;
     refreshBrowserNotifPerm();
@@ -621,6 +688,9 @@
         unreadAlerts += 1;
         if (ev.source === "evolution") {
           void refreshEvolutionReport();
+        }
+        if (ev.source === "toolhub") {
+          void refreshToolHubApprovals();
         }
         showLiveAlertToast(ev);
         showBrowserNotification(ev, (convId) => {
@@ -704,6 +774,7 @@
     }
 
     startAlertStream();
+    void refreshToolHubApprovals();
     if (statusInterval) clearInterval(statusInterval);
     statusInterval = setInterval(refreshStatusAndOutbox, 15000);
   }
@@ -756,6 +827,7 @@
 
   onDestroy(() => {
     if (statusInterval) clearInterval(statusInterval);
+    if (toolhubApprovalPollTimer) clearInterval(toolhubApprovalPollTimer);
     if (alertToastTimer) clearTimeout(alertToastTimer);
     if (alertEventSource) alertEventSource.close();
     if (typeof window !== "undefined") {
@@ -915,7 +987,7 @@
         <Kbd class="hidden md:inline-flex">Ctrl+K</Kbd>
       </Button>
 
-      <!-- AGY Deterministic Usage Pill & Popover -->
+      <!-- AGY Deterministic Usage Pill -->
       <div class="relative">
         <button
           type="button"
@@ -938,74 +1010,6 @@
           <Icon name="gauge" size={13} />
           <span>{primaryUsagePct !== null ? `${primaryUsagePct}%` : "Cota"}</span>
         </button>
-
-        {#if usageOpen}
-          <button
-            type="button"
-            aria-label="Fechar painel de cota"
-            onclick={() => (usageOpen = false)}
-            class="fixed inset-0 z-40 cursor-default"
-          ></button>
-          <div
-            transition:fly={{ y: -6, duration: 140, easing: cubicOut }}
-            class="absolute right-0 top-full mt-2 w-72 max-w-[calc(100vw-1.5rem)] z-50 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-2xl p-3 space-y-2.5 theme-surface"
-          >
-            <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                <Icon name="gauge" size={14} class="text-accent-foreground" />
-                <span>Cota AGY (Conta Ativa)</span>
-              </div>
-              <Button
-                variant="ghost"
-                size="xs"
-                disabled={usageLoading}
-                onclick={() => void refreshUsage(true)}
-                title="Atualizar agora"
-              >
-                <Icon name="refresh" size={12} class={usageLoading ? "animate-spin" : ""} />
-              </Button>
-            </div>
-
-            {#if usageLoading && !usageReport}
-              <p class="text-[11px] text-muted-foreground">Consultando agy usage --json...</p>
-            {:else if usageReport?.available && usageReport.groups.length > 0}
-              <div class="space-y-2.5 max-h-72 overflow-y-auto pr-0.5">
-                {#each usageReport.groups as grp (grp.name)}
-                  <div class="space-y-1.5">
-                    <div class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      {grp.name}
-                    </div>
-                    {#each grp.buckets as b (b.id)}
-                      <div class="space-y-1">
-                        <div class="flex items-center justify-between gap-2 text-[11px]">
-                          <span class="text-foreground truncate">{b.name}</span>
-                          <span class="font-mono font-semibold text-foreground">{b.remaining_percent}%</span>
-                        </div>
-                        <div class="h-1.5 rounded-full bg-muted overflow-hidden">
-                          <div
-                            class="h-full rounded-full transition-all {b.remaining_percent >= 40
-                              ? 'bg-emerald-500'
-                              : b.remaining_percent >= 15
-                                ? 'bg-amber-500'
-                                : 'bg-rose-500'}"
-                            style="width: {b.remaining_percent}%"
-                          ></div>
-                        </div>
-                        {#if b.description}
-                          <p class="text-[10px] text-muted-foreground leading-snug">{b.description}</p>
-                        {/if}
-                      </div>
-                    {/each}
-                  </div>
-                {/each}
-              </div>
-            {:else}
-              <p class="text-[11px] text-muted-foreground leading-relaxed">
-                {usageReport?.error || "Dados de cota indisponíveis neste host."}
-              </p>
-            {/if}
-          </div>
-        {/if}
       </div>
 
       <!-- Fork & Compact Active AGY Session -->
@@ -1247,6 +1251,75 @@
       </div>
     {/if}
   </header>
+
+  <!-- Centered AGY Usage Popover (outside header so backdrop-blur doesn't trap fixed positioning) -->
+  {#if usageOpen}
+    <button
+      type="button"
+      aria-label="Fechar painel de cota"
+      onclick={() => (usageOpen = false)}
+      class="fixed inset-0 z-40 cursor-default"
+    ></button>
+    <div
+      transition:fly={{ y: -6, duration: 140, easing: cubicOut }}
+      class="fixed left-1/2 -translate-x-1/2 top-[calc(3.25rem+env(safe-area-inset-top)+0.5rem)] w-[calc(100vw-1.5rem)] max-w-[340px] z-50 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-2xl p-3 space-y-2.5 theme-surface"
+    >
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+          <Icon name="gauge" size={14} class="text-accent-foreground" />
+          <span>Cota AGY (Conta Ativa)</span>
+        </div>
+        <Button
+          variant="ghost"
+          size="xs"
+          disabled={usageLoading}
+          onclick={() => void refreshUsage(true)}
+          title="Atualizar agora"
+        >
+          <Icon name="refresh" size={12} class={usageLoading ? "animate-spin" : ""} />
+        </Button>
+      </div>
+
+      {#if usageLoading && !usageReport}
+        <p class="text-[11px] text-muted-foreground">Consultando agy usage --json...</p>
+      {:else if usageReport?.available && usageReport.groups.length > 0}
+        <div class="space-y-2.5 max-h-[min(20rem,calc(100dvh-9rem))] overflow-y-auto pr-0.5">
+          {#each usageReport.groups as grp (grp.name)}
+            <div class="space-y-1.5">
+              <div class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                {grp.name}
+              </div>
+              {#each grp.buckets as b (b.id)}
+                <div class="space-y-1">
+                  <div class="flex items-center justify-between gap-2 text-[11px]">
+                    <span class="text-foreground truncate">{b.name}</span>
+                    <span class="font-mono font-semibold text-foreground">{b.remaining_percent}%</span>
+                  </div>
+                  <div class="h-1.5 rounded-full bg-muted overflow-hidden">
+                    <div
+                      class="h-full rounded-full transition-all {b.remaining_percent >= 40
+                        ? 'bg-emerald-500'
+                        : b.remaining_percent >= 15
+                          ? 'bg-amber-500'
+                          : 'bg-rose-500'}"
+                      style="width: {b.remaining_percent}%"
+                    ></div>
+                  </div>
+                  {#if b.description}
+                    <p class="text-[10px] text-muted-foreground leading-snug">{b.description}</p>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/each}
+        </div>
+      {:else}
+        <p class="text-[11px] text-muted-foreground leading-relaxed">
+          {usageReport?.error || "Dados de cota indisponíveis neste host."}
+        </p>
+      {/if}
+    </div>
+  {/if}
 
   <!-- Tabs & Split Bar (visible when multiple tabs or Split View active) -->
   {#if tabs.length > 1 || splitOpen}
@@ -1667,7 +1740,64 @@
   </div>
 {/if}
 
-{#if liveAlertToast}
+{#if toolhubApprovals.length > 0}
+  <div
+    transition:fly={{ y: -16, duration: 180, easing: cubicOut }}
+    class="fixed top-16 right-3 z-50 w-96 max-w-[calc(100vw-1.5rem)] space-y-2"
+  >
+    {#each toolhubApprovals as apr (apr.id)}
+      {@const argsPreview = formatToolHubArgs(apr.args)}
+      <Card class="p-3.5 shadow-2xl border-amber-500/50 bg-[var(--bg-elevated)] space-y-2">
+        <div class="flex items-start justify-between gap-2">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <Icon name="shield" size={15} class="text-amber-400 shrink-0" />
+            <span class="text-xs font-bold text-amber-400 truncate">
+              HITL Tool Hub: {apr.method} {apr.tool_name}
+            </span>
+          </div>
+          <Badge variant="amber" size="xs">{apr.source}</Badge>
+        </div>
+        <p class="text-[11px] font-mono break-all text-secondary-foreground">
+          {apr.target_url}
+        </p>
+        {#if argsPreview}
+          <p class="text-[10px] font-mono break-all text-muted-foreground bg-black/20 rounded px-2 py-1">
+            {argsPreview}
+          </p>
+        {/if}
+        {#if toolhubApprovalError}
+          <p class="text-[11px] text-rose-400">{toolhubApprovalError}</p>
+        {/if}
+        <div class="flex items-center justify-between gap-2 pt-0.5">
+          <span class="text-[10px] text-muted-foreground">
+            {apr.manual_name} • {apr.timeout_sec}s
+          </span>
+          <div class="flex items-center gap-2">
+            <Button
+              size="xs"
+              variant="destructiveSolid"
+              disabled={toolhubApprovalBusyId === apr.id}
+              onclick={() => handleToolHubApprovalDecision(apr.id, false)}
+            >
+              Recusar
+            </Button>
+            <Button
+              size="xs"
+              class="bg-emerald-600 hover:bg-emerald-500 text-white"
+              disabled={toolhubApprovalBusyId === apr.id}
+              onclick={() => handleToolHubApprovalDecision(apr.id, true)}
+            >
+              <Icon name="check" size={12} />
+              <span>{toolhubApprovalBusyId === apr.id ? "Enviando..." : "Aprovar"}</span>
+            </Button>
+          </div>
+        </div>
+      </Card>
+    {/each}
+  </div>
+{/if}
+
+{#if liveAlertToast && (toolhubApprovals.length === 0 || liveAlertToast.source !== "toolhub")}
   <div
     transition:fly={{ y: -16, duration: 180, easing: cubicOut }}
     class="fixed top-16 right-3 z-50 w-80 max-w-[calc(100vw-1.5rem)]"
@@ -1735,6 +1865,19 @@
             class="px-0 h-auto text-[11px] font-semibold"
           >
             Abrir relatório
+          </Button>
+        {:else if liveAlertToast.source === "toolhub"}
+          <Button
+            variant="link"
+            size="xs"
+            onclick={() => {
+              liveAlertToast = null;
+              toolHubOpen = true;
+              void refreshToolHubApprovals();
+            }}
+            class="px-0 h-auto text-[11px] font-semibold"
+          >
+            Abrir Tool Hub
           </Button>
         {:else}
           <Button

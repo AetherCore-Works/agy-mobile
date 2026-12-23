@@ -155,8 +155,10 @@ func (s *Service) Diagnose(ctx context.Context, forceRefresh bool) Report {
 			}
 		}
 
+		discoveredAIMemoryURL := ""
 		if mcpOut, err := s.runAGY(ctx, 8*time.Second, "mcp", "list"); err == nil {
 			rep.MCPServers = parseMCPList(mcpOut)
+			discoveredAIMemoryURL = extractAIMemoryMCPURL(mcpOut)
 			for _, name := range rep.MCPServers {
 				low := strings.ToLower(name)
 				if strings.Contains(low, "ai-memory") || strings.Contains(low, "aimemory") {
@@ -176,9 +178,11 @@ func (s *Service) Diagnose(ctx context.Context, forceRefresh bool) Report {
 				}
 			}
 		}
+		rep.AIMemoryReachable = s.probeAIMemory(ctx, discoveredAIMemoryURL)
+	} else {
+		rep.AIMemoryReachable = s.probeAIMemory(ctx, "")
 	}
 
-	rep.AIMemoryReachable = s.probeAIMemory(ctx)
 	rep.ExternalAIMemoryActive = rep.AIMemoryMCPConfigured || rep.AIMemoryReachable
 	rep.FallbackMemoryActive = !memory.ShouldDefer(rep.ExternalAIMemoryActive)
 
@@ -198,8 +202,11 @@ func (s *Service) Diagnose(ctx context.Context, forceRefresh bool) Report {
 	return rep
 }
 
-func (s *Service) probeAIMemory(ctx context.Context) bool {
+func (s *Service) probeAIMemory(ctx context.Context, discoveredURL string) bool {
 	base := strings.TrimSpace(s.cfg.AIMemoryURL)
+	if base == "" {
+		base = strings.TrimSpace(discoveredURL)
+	}
 	if base == "" {
 		if enabled, _ := s.cfg.Mods["ai_memory"].(bool); !enabled {
 			return false
@@ -350,6 +357,36 @@ func buildRecommendations(cfg config.GatewaySettings, rep Report) []Recommendati
 		})
 	}
 	return recs
+}
+
+func extractAIMemoryMCPURL(raw string) string {
+	for _, line := range strings.Split(raw, "\n") {
+		trim := strings.TrimSpace(line)
+		if trim == "" || strings.HasPrefix(trim, "No MCP") || strings.HasPrefix(trim, "Configured") || strings.HasPrefix(trim, "---") {
+			continue
+		}
+		trim = strings.TrimLeft(trim, "-•* ")
+		fields := strings.Fields(trim)
+		if len(fields) < 2 {
+			continue
+		}
+		name := strings.ToLower(strings.TrimRight(fields[0], ":"))
+		if name == "" || name == "name" {
+			continue
+		}
+		if !strings.Contains(name, "ai-memory") && !strings.Contains(name, "aimemory") {
+			continue
+		}
+		for _, field := range fields[1:] {
+			lowField := strings.ToLower(field)
+			if strings.HasPrefix(lowField, "http://") || strings.HasPrefix(lowField, "https://") {
+				if validateHTTPURL(field) == nil {
+					return field
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func parseMCPList(raw string) []string {

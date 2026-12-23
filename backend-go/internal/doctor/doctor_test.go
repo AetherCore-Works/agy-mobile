@@ -125,4 +125,23 @@ func TestDoctorNonOverlapRuleAndRecommendations(t *testing.T) {
 	if _, err := svc2.RunAction(context.Background(), ActionRequest{Action: "connect_ai_memory", URL: "ftp://bad"}); err == nil || !strings.Contains(err.Error(), "URL inválida") {
 		t.Fatalf("expected URL validation error, got %v", err)
 	}
+
+	// Case 3: AIMemoryURL unset & Mods nil, URL discovered automatically from `agy mcp list`
+	svc3 := NewService(config.GatewaySettings{
+		Mode: "gateway",
+		Port: "8088",
+	}, &stubDoctorRunner{
+		online: true,
+		osName: "linux",
+		mcpOut: "NAME        TYPE   STATUS   COMMAND/URL\nai-memory   http   enabled  " + srv.URL + "/mcp",
+	}, memStore)
+	rep3 := svc3.Diagnose(context.Background(), true)
+	if !rep3.AIMemoryMCPConfigured || !rep3.AIMemoryReachable || !rep3.ExternalAIMemoryActive || rep3.FallbackMemoryActive {
+		t.Fatalf("expected discovered ai-memory from mcp list to be active and reachable: %+v", rep3)
+	}
+	for _, rec := range rep3.Recommendations {
+		if rec.ID == "ai-memory" {
+			t.Fatalf("did not expect ai-memory recommendation when discovered via mcp list: %+v", rep3.Recommendations)
+		}
+	}
 }

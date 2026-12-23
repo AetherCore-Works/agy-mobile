@@ -5,6 +5,7 @@
   import { Button } from "../lib/components/ui/button/index.js";
   import { Badge } from "../lib/components/ui/badge/index.js";
   import { Tabs, TabsList, TabsTrigger } from "../lib/components/ui/tabs/index.js";
+  import { formatModelOptionLabel } from "../lib/models";
   import {
     clearAlerts,
     createAutomation,
@@ -841,7 +842,7 @@
                     class="bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg px-2 py-1.5 text-[11px] text-[var(--text-primary)]"
                   >
                     {#each models as m}
-                      <option value={m.id}>{m.name}</option>
+                      <option value={m.id}>{formatModelOptionLabel(m)}</option>
                     {/each}
                   </select>
                   <select

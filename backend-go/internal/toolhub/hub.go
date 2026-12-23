@@ -350,21 +350,21 @@ func (h *Hub) RespondApproval(id string, approved bool, actor string) error {
 	return nil
 }
 
-func (h *Hub) waitApproval(ctx context.Context, entry PendingApproval) (approved bool, actor string, timedOut bool) {
-	timeoutSec := 30
+func (h *Hub) waitApproval(ctx context.Context, entry *PendingApproval) (approved bool, actor string, timedOut bool) {
+	timeoutSec := 120
 	if h.approvalTimeout != nil {
 		if v := h.approvalTimeout(); v >= 0 {
 			timeoutSec = v
 		}
 	}
 	if timeoutSec <= 0 {
-		timeoutSec = 30
+		timeoutSec = 120
 	}
 	entry.TimeoutSec = timeoutSec
 	entry.ExpiresAt = time.Now().UTC().Add(time.Duration(timeoutSec) * time.Second).Format(time.RFC3339)
 
 	w := &approvalWaiter{
-		entry: entry,
+		entry: *entry,
 		ch:    make(chan approvalDecision, 1),
 	}
 	h.mu.Lock()
@@ -378,7 +378,7 @@ func (h *Hub) waitApproval(ctx context.Context, entry PendingApproval) (approved
 	}()
 
 	if h.onNotify != nil {
-		go h.onNotify(entry)
+		go h.onNotify(*entry)
 	}
 
 	timer := time.NewTimer(time.Duration(timeoutSec) * time.Second)
@@ -535,7 +535,7 @@ func (h *Hub) CallTool(ctx context.Context, req CallRequest) (*CallResult, error
 			Args:       args,
 			CreatedAt:  utcNow(),
 		}
-		ok, approver, timedOut := h.waitApproval(ctx, entry)
+		ok, approver, timedOut := h.waitApproval(ctx, &entry)
 		if !ok {
 			status := "denied"
 			msg := "execução recusada pelo operador (HITL)"

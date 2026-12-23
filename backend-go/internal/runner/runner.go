@@ -1172,22 +1172,33 @@ func (r *SSHRunner) StartInteractiveAGYProcess(ctx context.Context, agyArgs []st
 	return r.startSSHAGYProcess(ctx, agyArgs, true)
 }
 
+func normalizeSSHAGYArgs(t sshTarget, agyArgs []string) []string {
+	bin := strings.TrimSpace(t.agyBin)
+	if bin == "" {
+		bin = "agy"
+	}
+	out := make([]string, len(agyArgs))
+	copy(out, agyArgs)
+	if len(out) > 0 && (out[0] == "agy" || out[0] == bin) {
+		out[0] = bin
+		return out
+	}
+	return append([]string{bin}, out...)
+}
+
 func (r *SSHRunner) startSSHAGYProcess(ctx context.Context, agyArgs []string, withStdin bool) (*exec.Cmd, io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
 	t := r.resolveTarget(ctx)
+	binArgs := normalizeSSHAGYArgs(t, agyArgs)
 	var remoteCmd string
 	if t.osName == "windows" {
-		psArgs := make([]string, len(agyArgs))
-		for i, a := range agyArgs {
-			if i == 0 && a == "agy" {
-				psArgs[i] = winPowerShellQuote(t.agyBin)
-			} else {
-				psArgs[i] = winPowerShellQuote(a)
-			}
+		psArgs := make([]string, len(binArgs))
+		for i, a := range binArgs {
+			psArgs[i] = winPowerShellQuote(a)
 		}
 		remoteCmd = "powershell -NoProfile -Command \"& " + strings.Join(psArgs, " ") + "\""
 	} else {
-		quoted := make([]string, len(agyArgs))
-		for i, a := range agyArgs {
+		quoted := make([]string, len(binArgs))
+		for i, a := range binArgs {
 			quoted[i] = shellQuote(a)
 		}
 		remoteCmd = strings.Join(quoted, " ")

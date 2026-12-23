@@ -9,6 +9,7 @@
   import { Input } from "../lib/components/ui/input/index.js";
   import { Textarea } from "../lib/components/ui/textarea/index.js";
   import { Kbd } from "../lib/components/ui/kbd/index.js";
+  import { formatModelOptionLabel } from "../lib/models";
   import {
     createSlashCommand,
     deleteSlashCommand,
@@ -363,7 +364,7 @@
                     >
                       <option value="">Usar modelo ativo da aba</option>
                       {#each models as m}
-                        <option value={m.id}>{m.name} ({m.badge})</option>
+                        <option value={m.id}>{formatModelOptionLabel(m)}</option>
                       {/each}
                     </select>
                   </div>

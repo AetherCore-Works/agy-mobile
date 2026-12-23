@@ -163,14 +163,14 @@ func TestHubCallHITLTimeoutAndMCPServer(t *testing.T) {
 		t.Fatalf("demo_get failed: res=%+v err=%v", res, err)
 	}
 
-	// 2. Mutating POST times out fail-closed when unapproved
+	// 2. Mutating POST times out fail-closed when unapproved and reports actual timeout
 	if _, err := hub.CallTool(context.Background(), CallRequest{
 		ToolName: "demo_create",
 		Args:     map[string]any{"name": "alpha"},
 		Actor:    "test",
 		Source:   "mcp",
-	}); err == nil || !strings.Contains(err.Error(), "fail-closed") {
-		t.Fatalf("expected fail-closed timeout error, got %v", err)
+	}); err == nil || !strings.Contains(err.Error(), "fail-closed") || !strings.Contains(err.Error(), "1s") {
+		t.Fatalf("expected fail-closed 1s timeout error, got %v", err)
 	}
 
 	// 3. Mutating POST succeeds when approved & redacts secret in body

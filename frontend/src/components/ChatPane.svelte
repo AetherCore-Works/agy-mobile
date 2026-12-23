@@ -39,6 +39,15 @@
     type SlashCommandItem,
   } from "../lib/api";
   import {
+    EFFORT_LABELS,
+    EFFORT_ORDER,
+    formatFamilyLabel,
+    groupModelFamilies,
+    parseModelEffort,
+    resolveFamilySelection,
+    type EffortLevel,
+  } from "../lib/models";
+  import {
     CHECK_ICON_SVG,
     COPY_ICON_SVG,
     copyTextSafe,
@@ -136,6 +145,14 @@
   let userTouchedModel = false;
   let userTouchedPerm = false;
   let userTouchedEffort = false;
+
+  let modelFamilies = $derived(groupModelFamilies(models));
+  let activeModelSelection = $derived(
+    resolveFamilySelection(modelFamilies, selectedModel, effort),
+  );
+  let isLocalSelected = $derived(
+    activeModelSelection.resolvedModelId.startsWith("ollama:"),
+  );
 
   $effect(() => {
     if (!userTouchedModel && defaultModel) selectedModel = defaultModel;
@@ -748,14 +765,18 @@
     scrollToBottom();
 
     try {
-      const effectiveModel = opts?.modelOverride?.trim() || selectedModel;
+      const override = opts?.modelOverride?.trim();
+      const effectiveModel = override || activeModelSelection.resolvedModelId;
       const isOllama = effectiveModel.startsWith("ollama:");
+      const effectiveEffort = override
+        ? parseModelEffort(effectiveModel).effort || effort
+        : activeModelSelection.effort;
       const job = await createJob({
         prompt: text || "Analise os arquivos anexados.",
         conversation_id: conversationId,
         model: effectiveModel,
         permission_mode: permissionMode,
-        effort: !isOllama && effort ? effort : undefined,
+        effort: !isOllama && effectiveEffort ? effectiveEffort : undefined,
         sandbox: !isOllama && sandboxMode ? true : undefined,
         additional_dirs:
           !isOllama && additionalDirs.length > 0 ? additionalDirs : undefined,
@@ -1765,7 +1786,7 @@
         <span
           class="text-[10px] font-mono text-[var(--text-faint)] truncate hidden lg:inline"
         >
-          ({selectedModel.replace("ollama:", "")})
+          ({activeModelSelection.resolvedModelId.replace("ollama:", "")})
         </span>
       </div>
 
@@ -2643,17 +2664,46 @@
                 class="flex items-center gap-1.5 min-w-[210px] flex-1 sm:flex-initial"
               >
                 <select
-                  value={selectedModel}
+                  value={activeModelSelection.familyKey}
                   onchange={(e) => {
+                    const nextKey = (e.target as HTMLSelectElement).value;
                     userTouchedModel = true;
-                    selectedModel = (e.target as HTMLSelectElement).value;
+                    const nextFamily = modelFamilies.find(
+                      (f) => f.key === nextKey,
+                    );
+                    if (nextFamily?.hasEffortVariants) {
+                      const preferred =
+                        (effort as EffortLevel) ||
+                        (activeModelSelection.effort as EffortLevel);
+                      const targetEff: EffortLevel | "" =
+                        (preferred && nextFamily.variants[preferred]
+                          ? preferred
+                          : "") ||
+                        nextFamily.defaultEffort ||
+                        nextFamily.availableEfforts[0] ||
+                        "";
+                      effort = targetEff;
+                      selectedModel =
+                        (targetEff && nextFamily.variants[targetEff]?.id) ||
+                        nextFamily.defaultModelId;
+                    } else if (nextFamily) {
+                      selectedModel = nextFamily.defaultModelId;
+                      effort = "";
+                    } else {
+                      selectedModel = nextKey;
+                    }
                   }}
                   class="min-w-[120px] flex-1 sm:flex-none {isSplitView
                     ? 'sm:w-40'
                     : 'sm:w-52'} bg-muted border border-border rounded-full px-2.5 py-1 text-[11px] text-foreground focus:outline-none focus:border-ring truncate transition-colors"
                 >
-                  {#each models as m}
-                    <option value={m.id}>{m.name} ({m.badge})</option>
+                  {#if !activeModelSelection.family && selectedModel}
+                    <option value={activeModelSelection.familyKey}
+                      >{selectedModel}</option
+                    >
+                  {/if}
+                  {#each modelFamilies as fam (fam.key)}
+                    <option value={fam.key}>{formatFamilyLabel(fam)}</option>
                   {/each}
                 </select>
 
@@ -2679,27 +2729,43 @@
                   <option value="readonly">Leitura</option>
                 </select>
 
-                {#if !selectedModel.startsWith("ollama:")}
+                {#if !isLocalSelected}
                   <select
-                    value={effort}
+                    value={activeModelSelection.effort}
                     onchange={(e) => {
+                      const nextEffort = (e.target as HTMLSelectElement).value;
                       userTouchedEffort = true;
-                      effort = (e.target as HTMLSelectElement).value;
+                      effort = nextEffort;
+                      const fam = activeModelSelection.family;
+                      if (
+                        fam?.hasEffortVariants &&
+                        nextEffort &&
+                        fam.variants[nextEffort as EffortLevel]
+                      ) {
+                        userTouchedModel = true;
+                        selectedModel =
+                          fam.variants[nextEffort as EffortLevel]!.id;
+                      }
                     }}
                     title="Nível de raciocínio (ACP thought_level)"
                     class="bg-muted border border-border rounded-full px-2 py-1 text-[11px] text-foreground focus:outline-none focus:border-ring shrink-0 transition-colors"
                   >
-                    <option value="">Esforço</option>
-                    <option value="low">Low</option>
-                    <option value="medium">Med</option>
-                    <option value="high">High</option>
-                    <option value="xhigh">Extra</option>
+                    {#if activeModelSelection.family?.hasEffortVariants}
+                      {#each activeModelSelection.family.availableEfforts as lvl (lvl)}
+                        <option value={lvl}>{EFFORT_LABELS[lvl]}</option>
+                      {/each}
+                    {:else}
+                      <option value="">Esforço</option>
+                      {#each EFFORT_ORDER as lvl (lvl)}
+                        <option value={lvl}>{EFFORT_LABELS[lvl]}</option>
+                      {/each}
+                    {/if}
                   </select>
                 {/if}
               </div>
 
               <div class="flex flex-wrap items-center gap-1 shrink-0">
-                {#if !selectedModel.startsWith("ollama:")}
+                {#if !isLocalSelected}
                   <Button
                     variant={sandboxMode ? "default" : "outline"}
                     size="xs"
@@ -2862,7 +2928,7 @@
               </div>
             {/if}
 
-            {#if (dirPopoverOpen || additionalDirs.length > 0) && !selectedModel.startsWith("ollama:")}
+            {#if (dirPopoverOpen || additionalDirs.length > 0) && !isLocalSelected}
               <div class="rounded-xl border border-border bg-muted/60 px-2.5 py-2 space-y-1.5">
                 <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                   <span class="flex items-center gap-1.5 font-medium text-foreground">

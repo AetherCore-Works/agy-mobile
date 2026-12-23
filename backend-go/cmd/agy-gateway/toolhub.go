@@ -41,7 +41,7 @@ func initToolHub(cfg config.GatewaySettings, store *db.GatewayDB, mgr *jobs.Mana
 			if cfg.HitlApprovalTimeoutSec > 0 {
 				return cfg.HitlApprovalTimeoutSec
 			}
-			return 30
+			return 120
 		},
 		OnApprovalNeeded: func(p toolhub.PendingApproval) {
 			if notifier == nil {

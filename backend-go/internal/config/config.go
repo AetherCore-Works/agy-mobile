@@ -256,7 +256,7 @@ func Load() GatewaySettings {
 	if bridgeTimeout <= 0 {
 		bridgeTimeout = 180
 	}
-	hitlTimeout := intEnv("HITL_APPROVAL_TIMEOUT_SEC", 30)
+	hitlTimeout := intEnv("HITL_APPROVAL_TIMEOUT_SEC", 120)
 	if hitlTimeout < 0 {
 		hitlTimeout = 0
 	}
