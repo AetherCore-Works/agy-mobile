@@ -21,11 +21,19 @@
   } from "../lib/api";
 
   const RESERVED_BUILTINS = [
+    { cmd: "/swarm", desc: "Equipe paralela de agentes (Preview · consome mais cota)" },
+    { cmd: "/grill-me", desc: "Entrevista guiada antes de executar" },
+    { cmd: "/goal", desc: "Executar até verificar objetivo concluído" },
+    { cmd: "/boost", desc: "Raciocínio multi-agente para problemas difíceis" },
+    { cmd: "/teamwork", desc: "Equipe autônoma para projetos grandes" },
+    { cmd: "/learn", desc: "Capturar regras ou skills da sessão" },
+    { cmd: "/btw", desc: "Pergunta lateral rápida sem alterar histórico" },
     { cmd: "/usage", desc: "Cota restante de tokens/modelos" },
+    { cmd: "/fork", desc: "Bifurcar sessão atual (session/fork)" },
     { cmd: "/compact", desc: "Compactar histórico da sessão" },
     { cmd: "/diff", desc: "Exibir git status e diff atual" },
     { cmd: "/mem", desc: "Consultar memória persistente (ai-memory)" },
-    { cmd: "/plan", desc: "Ativar modo Planejamento (Leitura)" },
+    { cmd: "/plan", desc: "Modo Planejamento (ou /plan /grill-me <tarefa>)" },
     { cmd: "/clear", desc: "Limpar e iniciar nova conversa" },
     { cmd: "/status", desc: "Status do Watchdog & recursos" },
   ];

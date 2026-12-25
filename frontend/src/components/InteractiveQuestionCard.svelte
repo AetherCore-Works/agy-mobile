@@ -11,15 +11,27 @@
     question,
     submitting = false,
     errorText = "",
+    roundNumber = 0,
     onSubmit,
     onSkip,
+    onCancel,
   }: {
     question: QuestionNeededState;
     submitting?: boolean;
     errorText?: string;
+    roundNumber?: number;
     onSubmit: (content: Record<string, string | string[]>) => void;
     onSkip: () => void;
+    onCancel?: () => void;
   } = $props();
+
+  function isRecommendedOption(opt: { title: string; recommended?: boolean }): boolean {
+    return Boolean(opt.recommended) || /^\s*\(recommended\)/i.test(opt.title);
+  }
+
+  function cleanOptionTitle(title: string): string {
+    return title.replace(/^\s*\(recommended\)\s*/i, "").trim() || title;
+  }
 
   let singleAnswers = $state<Record<string, string>>({});
   let multiAnswers = $state<Record<string, string[]>>({});
@@ -99,7 +111,23 @@
         <Icon name="sparkles" size={14} class="text-accent-foreground shrink-0" />
         <span class="truncate">{question.message || "Pergunta interativa do AGY"}</span>
       </div>
-      <Badge variant="accent" size="xs" class="shrink-0">Interativo</Badge>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <Badge variant="accent" size="xs">
+          {roundNumber > 0 ? `Entrevista #${roundNumber}` : "Interativo"}
+        </Badge>
+        {#if onCancel}
+          <button
+            type="button"
+            disabled={submitting}
+            onclick={onCancel}
+            title="Encerrar entrevista (cancel)"
+            aria-label="Encerrar entrevista"
+            class="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/80 transition"
+          >
+            <Icon name="close" size={13} />
+          </button>
+        {/if}
+      </div>
     </div>
 
     <div class="space-y-3 max-h-[46vh] overflow-y-auto pr-0.5">
@@ -120,6 +148,7 @@
                 {@const isSelected = q.is_multi_select
                   ? (multiAnswers[q.key] ?? []).includes(opt.const)
                   : singleAnswers[q.key] === opt.const}
+                {@const isRec = isRecommendedOption(opt)}
                 <button
                   type="button"
                   disabled={submitting}
@@ -129,7 +158,9 @@
                       : selectSingle(q, opt.const)}
                   class="w-full text-left px-2.5 py-2 rounded-lg border text-xs transition flex items-start gap-2 min-h-[36px] {isSelected
                     ? 'bg-accent/70 border-[var(--accent-border)] text-foreground font-medium'
-                    : 'bg-muted/40 border-border/70 text-muted-foreground hover:text-foreground hover:bg-muted/70'}"
+                    : isRec
+                      ? 'bg-accent/25 border-[var(--accent-border)]/70 text-foreground hover:bg-accent/40'
+                      : 'bg-muted/40 border-border/70 text-muted-foreground hover:text-foreground hover:bg-muted/70'}"
                 >
                   <span
                     class="mt-0.5 w-4 h-4 shrink-0 border flex items-center justify-center {q.is_multi_select
@@ -142,13 +173,29 @@
                       <Icon name="check" size={11} />
                     {/if}
                   </span>
-                  <span class="break-words leading-snug">{opt.title}</span>
+                  <span class="flex-1 break-words leading-snug">{cleanOptionTitle(opt.title)}</span>
+                  {#if isRec}
+                    <Badge variant="accent" size="xs" class="shrink-0 mt-0.5">Recomendado</Badge>
+                  {/if}
                 </button>
               {/each}
             </div>
           {/if}
 
-          {#if q.allow_other && q.other_key}
+          {#if q.is_free_text || (q.options.length === 0 && q.allow_other)}
+            <input
+              type="text"
+              disabled={submitting}
+              value={otherAnswers[q.other_key || q.key] ?? ""}
+              oninput={(e) =>
+                handleOtherInput(
+                  { ...q, other_key: q.other_key || q.key, allow_other: true },
+                  (e.currentTarget as HTMLInputElement).value,
+                )}
+              placeholder="Digite sua resposta..."
+              class="w-full rounded-lg border border-border bg-background/80 px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+            />
+          {:else if q.allow_other && q.other_key}
             <input
               type="text"
               disabled={submitting}

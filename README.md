@@ -32,7 +32,8 @@ Most remote coding-agent control panels assume your workstation is always on, sh
 ## Features
 
 - **Single Zero-CGO Static Binary (`backend-go/`):** Pure-Go core embedding the compiled Svelte 5 frontend and SQLite `WAL` + `FTS5` (`modernc.org/sqlite`). Prebuilt binaries for Linux (`amd64`/`arm64`), Windows (`amd64`), and macOS (`arm64`) on [GitHub Releases](https://github.com/AetherCore-Works/agy-mobile/releases/latest).
-- **Interactive ACP & HITL Cards:** Bidirectional `agy acp` JSON-RPC session management with native mobile question/approval cards (`InteractiveQuestionCard`) and collapsible tool-call timelines.
+- **Interactive ACP, `/grill-me` & HITL Cards (`v1.5.0`):** Bidirectional `agy acp` JSON-RPC session management with native mobile question/interview cards (`InteractiveQuestionCard` with `(Recommended)` highlights, free-text prompts, and `cancel`/`decline`), diff-aware HITL approvals, collapsible tool-call timelines, and autonomous code auto-approval with post-action diff audit (keeping fail-closed HITL for `.env`, SSH keys, `sudo`, and destructive commands).
+- **Native `/swarm` Board & Dynamic ACP Commands (`v1.5.0`):** Read-only mobile **Swarm Sheet** (`GET /api/conversations/{id}/swarm`) inspecting `.system_generated/swarm/` (Overview, Members with direct worker navigation, Live Board with `@mentions`/`[done]` filtering) and live `GET /api/acp/commands` discovery surfacing `/swarm`, `/grill-me`, `/goal`, `/boost`, `/teamwork`, `/learn`, `/btw`, and host-installed skills.
 - **Three Gateway Modes (`GATEWAY_MODE`):**
   - `gateway`: 24/7 Raspberry Pi / homelab server orchestrating a compute workstation over SSH/SCP + Wake-on-LAN.
   - `standalone`: Runs directly on your local Linux, macOS, or Windows PC.

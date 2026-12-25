@@ -1,4 +1,4 @@
-# Architecture — AGY Mobile Gateway (`v1.0.0`)
+# Architecture — AGY Mobile Gateway (`v1.5.0`)
 
 > **Positioning:** Zero-Telemetry Homelab Edge Gateway & Mobile PWA for Google Antigravity (`agy acp` / CLI) and Local LLMs (Ollama).  
 > **Stack:** Pure Go (`go 1.26.0`, zero-CGO `modernc.org/sqlite`) + embedded Svelte 5 / Tailwind CSS v4 PWA (`//go:embed`).
@@ -114,6 +114,9 @@ Configured with `WAL` mode, `synchronous=NORMAL`, 10s busy timeout, and single-w
 | Capability | Component | Status | Env / Flag |
 | :--- | :--- | :--- | :--- |
 | Interactive ACP & HITL Cards | `internal/jobs/acp.go` | **Core (Production)** | Default (`agy acp`) |
+| Swarm Board Reader & Sheet | `internal/runner/files_telemetry.go` + `SwarmModal.svelte` | **Core (Production)** | `GET /api/conversations/{id}/swarm` |
+| Dynamic ACP Commands & `/grill-me` | `internal/jobs/acp.go` + `InteractiveQuestionCard.svelte` | **Core (Production)** | `GET /api/acp/commands` |
+| Autonomous Code Audit | `internal/jobs/acp.go` (`auto_approved` SSE) | **Core (Production)** | `permission_mode=autonomous` |
 | Resilient CLI Fallback | `internal/jobs/manager.go` | **Core (Production)** | Automatic (`agy -p`) |
 | Zero-CGO Static Core + PWA | `backend-go/` + `frontend/` | **Core (Production)** | Single binary |
 | Multi-Host Switching | `internal/db/hosts.go` | **Core (Production)** | `/api/hosts` |

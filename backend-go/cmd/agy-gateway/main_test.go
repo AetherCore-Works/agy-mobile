@@ -1320,3 +1320,55 @@ func TestWorkspacesHandoffAndBriefingAPI(t *testing.T) {
 		t.Fatalf("POST /api/briefing/morning status=%d body=%s", briefRec.Code, briefRec.Body.String())
 	}
 }
+
+func TestFeaturesV150ACPCommandsAndSwarmAPI(t *testing.T) {
+	mux, _, cfg := newTestServer(t)
+
+	// 1. /api/features v1.5.0 flags
+	featRec := httptest.NewRecorder()
+	mux.ServeHTTP(featRec, httptest.NewRequest(http.MethodGet, "/api/features", nil))
+	if featRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/features status=%d", featRec.Code)
+	}
+	featBody := featRec.Body.String()
+	for _, needle := range []string{`"version":"1.5.0"`, `"swarm":true`, `"grill_me":true`, `"autonomous_code_auto_approve":true`, `"acp_dynamic_commands":true`, `"/swarm"`, `"/grill-me"`} {
+		if !strings.Contains(featBody, needle) {
+			t.Fatalf("GET /api/features missing %s in %s", needle, featBody)
+		}
+	}
+
+	// 2. /api/acp/commands returns fallback native commands even when host has no active ACP
+	cmdRec := httptest.NewRecorder()
+	mux.ServeHTTP(cmdRec, httptest.NewRequest(http.MethodGet, "/api/acp/commands", nil))
+	if cmdRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/acp/commands status=%d body=%s", cmdRec.Code, cmdRec.Body.String())
+	}
+	if !strings.Contains(cmdRec.Body.String(), `"swarm"`) || !strings.Contains(cmdRec.Body.String(), `"grill-me"`) {
+		t.Fatalf("GET /api/acp/commands missing native entries: %s", cmdRec.Body.String())
+	}
+
+	// 3. /api/conversations/{id}/swarm returns has_swarm=false cleanly for missing or local conversations
+	localRec := httptest.NewRecorder()
+	mux.ServeHTTP(localRec, httptest.NewRequest(http.MethodGet, "/api/conversations/local-abc/swarm", nil))
+	if localRec.Code != http.StatusOK || !strings.Contains(localRec.Body.String(), `"has_swarm":false`) {
+		t.Fatalf("local swarm endpoint unexpected: status=%d body=%s", localRec.Code, localRec.Body.String())
+	}
+
+	// 4. Populate real swarm folder under configured brain dir and verify HTTP JSON
+	brainDir := filepath.Join(filepath.Dir(cfg.Dirs.DataDir), "brain")
+	if envBrain := os.Getenv("AGY_BRAIN_DIR"); envBrain != "" {
+		brainDir = envBrain
+	}
+	swarmDir := filepath.Join(brainDir, "conv-swarm-http", ".system_generated", "swarm")
+	if err := os.MkdirAll(swarmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(swarmDir, "members.json"), []byte(`{"title":"HTTP Swarm","members":{"coordinator":{"conversation_id":"conv-swarm-http","role":"coordinator","phase":"RUNNING","desired_state":"RUNNING","model":"gemini-4-neon-high","killed":false}}}`), 0o644)
+	_ = os.WriteFile(filepath.Join(swarmDir, "board.jsonl"), []byte("{\"seq\":1,\"agent\":\"coordinator\",\"text\":\"@all hi\"}\n"), 0o644)
+
+	swRec := httptest.NewRecorder()
+	mux.ServeHTTP(swRec, httptest.NewRequest(http.MethodGet, "/api/conversations/conv-swarm-http/swarm", nil))
+	if swRec.Code != http.StatusOK || !strings.Contains(swRec.Body.String(), `"has_swarm":true`) || !strings.Contains(swRec.Body.String(), `"HTTP Swarm"`) {
+		t.Fatalf("GET swarm expected has_swarm=true, got status=%d body=%s", swRec.Code, swRec.Body.String())
+	}
+}

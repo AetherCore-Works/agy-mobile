@@ -123,6 +123,8 @@ type Manager struct {
 	notifiers    map[string]chan struct{}
 	meta         map[string]jobRunMeta
 	interactions map[string]map[string]chan RespondRequest
+	acpCommands  []ACPCommandItem
+	acpCmdsAt    time.Time
 }
 
 // NewManager creates a Manager wired to config, SQLite store, and execution runner.

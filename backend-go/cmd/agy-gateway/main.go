@@ -43,7 +43,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const appVersion = "1.4.0"
+const appVersion = "1.5.0"
 
 var safeFilenameRe = regexp.MustCompile(`[^a-zA-Z0-9_.-]`)
 
@@ -688,6 +688,7 @@ func buildAppMuxWithAuth(
 		cachedUsage = nil
 		cachedUsageExp = time.Time{}
 		usageMu.Unlock()
+		mgr.InvalidateACPCommands()
 		docSvc.InvalidateCache()
 
 		hosts, _ := store.ListHostProfiles()
@@ -698,6 +699,45 @@ func buildAppMuxWithAuth(
 			"host_name":      r.HostName(req.Context()),
 			"hosts":          hosts,
 		})
+	})
+
+	mux.HandleFunc("GET /api/acp/commands", func(w http.ResponseWriter, req *http.Request) {
+		forceRefresh := req.URL.Query().Get("refresh") == "1" || req.URL.Query().Get("refresh") == "true"
+		cmds, cachedAt := mgr.ListAGYACPCommands(req.Context(), forceRefresh)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"commands":  cmds,
+			"cached_at": cachedAt.Format(time.RFC3339),
+		})
+	})
+
+	mux.HandleFunc("GET /api/conversations/{conv_id}/swarm", func(w http.ResponseWriter, req *http.Request) {
+		convID := strings.TrimSpace(req.PathValue("conv_id"))
+		if convID == "" || convID == "." || convID == ".." || strings.ContainsAny(convID, `/\`) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "ID de conversa inválido"})
+			return
+		}
+		if strings.HasPrefix(convID, "local-") {
+			writeJSON(w, http.StatusOK, &runner.SwarmState{
+				HasSwarm:       false,
+				ConversationID: convID,
+				Members:        []runner.SwarmMember{},
+				Posts:          []runner.SwarmBoardPost{},
+			})
+			return
+		}
+		if cfg.Mode == "gateway" && !r.CheckOnline(req.Context(), 1500*time.Millisecond) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"detail": fmt.Sprintf("Host (%s) está inacessível.", cfg.TargetHost),
+			})
+			return
+		}
+		afterSeq := parseIntQuery(req.URL.Query().Get("after_seq"), 0, 0, 10000000)
+		state, err := r.GetSwarmState(req.Context(), convID, afterSeq)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, state)
 	})
 
 	mux.HandleFunc("GET /api/usage", func(w http.ResponseWriter, req *http.Request) {

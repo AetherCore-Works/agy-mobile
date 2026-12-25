@@ -8,7 +8,7 @@
 - [README.md](../README.md): Project positioning, quickstart, features, and deployment overview.
 - [CONTRIBUTING.md](../CONTRIBUTING.md): Branching workflow, Go/Svelte standards, and PR checklist.
 - [PULL_REQUEST_TEMPLATE.md](../.github/PULL_REQUEST_TEMPLATE.md): PR template capturing circumstances, changes, trade-offs, and verification.
-- [ARCHITECTURE.md](ARCHITECTURE.md): System topology Mermaid diagram, Go backend package map, and data flows (`v1.0.0`).
+- [ARCHITECTURE.md](ARCHITECTURE.md): System topology Mermaid diagram, Go backend package map, and data flows (`v1.5.0`).
 - [INSTALL.md](INSTALL.md): Host, Docker, Raspberry Pi, and Cloudflare Tunnel installation guide.
 - [TOOLHUB.md](TOOLHUB.md): Central Tool Hub (UTCP / OpenAPI / `/mcp`) setup, templates, and security model.
 - [BACKLOG.md](BACKLOG.md): Active backlog items and issue tracking.
@@ -31,3 +31,4 @@
 - [0008-centralized-tool-hub-utcp-mcp-and-hitl-timeout.md](adr/0008-centralized-tool-hub-utcp-mcp-and-hitl-timeout.md): Centralized Tool Hub (`UTCP / OpenAPI -> /mcp` Streamable HTTP), SSRF/vault/HITL guardrails, Ollama tool-calling, and 30s fail-closed HITL timeout.
 - [0009-host-doctor-progressive-memory-and-gateway-kit-plugin.md](adr/0009-host-doctor-progressive-memory-and-gateway-kit-plugin.md): Host Doctor (`/api/doctor`), 3-layer progressive memory (`ai-memory` sidecar + SQLite FTS5 fallback with non-overlap rule), and sanitized `agy-gateway-kit` plugin.
 - [0010-workspace-presets-handoff-continuity-and-evolution-opt-in.md](adr/0010-workspace-presets-handoff-continuity-and-evolution-opt-in.md): Workspace profiles (`workspace_profiles`), cross-device continuity & Morning Briefing, Terminal host switcher, and `ENABLE_EVOLUTION=false` opt-in.
+- [0011-agy-v16-swarm-grillme-and-autonomous-code-hitl.md](adr/0011-agy-v16-swarm-grillme-and-autonomous-code-hitl.md): AGY `v1.6.4` `/swarm` board reader & modal, `/grill-me` elicitation upgrades, dynamic ACP commands, and autonomous code auto-approval with fail-closed guards and post-action audit.

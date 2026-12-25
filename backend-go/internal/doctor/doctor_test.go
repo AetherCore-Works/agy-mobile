@@ -55,6 +55,9 @@ func (s *stubDoctorRunner) ListAGYConversations(context.Context, int) ([]runner.
 func (s *stubDoctorRunner) GetAGYConversation(context.Context, string) (*runner.ConversationDetail, error) {
 	return nil, nil
 }
+func (s *stubDoctorRunner) GetSwarmState(context.Context, string, int) (*runner.SwarmState, error) {
+	return &runner.SwarmState{HasSwarm: false, Members: []runner.SwarmMember{}, Posts: []runner.SwarmBoardPost{}}, nil
+}
 func (s *stubDoctorRunner) DeleteAGYConversation(context.Context, string) (bool, error) { return false, nil }
 func (s *stubDoctorRunner) GetAGYUsage(context.Context) (*runner.UsageReport, error)    { return nil, nil }
 func (s *stubDoctorRunner) CompactAGYConversation(context.Context, string) (string, error) {

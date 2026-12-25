@@ -35,12 +35,91 @@ export interface ToolTimelineEntry {
   duration_ms?: number;
 }
 
+export interface ACPCommandItem {
+  name: string;
+  description: string;
+  category: 'native' | 'skill';
+}
+
+export interface AutoApprovedAction {
+  tool: string;
+  command?: string;
+  files?: string[];
+  diffs?: ApprovalDiffHunk[];
+  reason?: string;
+  timestamp: string;
+}
+
+export interface TurnUsageInfo {
+  input_tokens?: number;
+  output_tokens?: number;
+  context_used_pct?: number;
+  context_window_size?: number;
+  tier_name?: string;
+}
+
+export interface SwarmThread {
+  id: string;
+  title: string;
+  goal: string;
+  tasks: string[];
+}
+
+export interface SwarmPlan {
+  goal: {
+    title: string;
+    line: string;
+  };
+  tasks: Record<string, string>;
+  threads: SwarmThread[];
+}
+
+export interface SwarmMember {
+  name: string;
+  conversation_id: string;
+  role: string;
+  phase: string;
+  desired_state: string;
+  model: string;
+  workspace_mode: string;
+  last_read_seq: number;
+  killed: boolean;
+}
+
+export interface SwarmBoardPost {
+  seq: number;
+  agent: string;
+  text: string;
+  time?: string;
+  kind?: string;
+  request_id?: string;
+  mentions?: string[];
+  is_done?: boolean;
+}
+
+export interface SwarmState {
+  has_swarm: boolean;
+  conversation_id: string;
+  swarm_id?: string;
+  backend?: string;
+  title?: string;
+  created_at?: string;
+  plan?: SwarmPlan;
+  members: SwarmMember[];
+  posts: SwarmBoardPost[];
+  total_posts: number;
+  latest_seq: number;
+  active_count: number;
+}
+
 export interface ChatMessage {
   role: 'user' | 'agent';
   content: string;
   attached_files?: string[];
   outbox_files?: string[];
   tool_timeline?: ToolTimelineEntry[];
+  auto_approved_actions?: AutoApprovedAction[];
+  turn_usage?: TurnUsageInfo;
   job_id?: string;
   feedback?: 'up' | 'down' | null;
 }
@@ -329,6 +408,7 @@ export async function cancelJob(jobId: string): Promise<void> {
 export interface QuestionOption {
   const: string;
   title: string;
+  recommended?: boolean;
 }
 
 export interface QuestionItem {
@@ -336,6 +416,7 @@ export interface QuestionItem {
   other_key?: string;
   title: string;
   is_multi_select: boolean;
+  is_free_text?: boolean;
   options: QuestionOption[];
   allow_other: boolean;
 }
@@ -426,6 +507,25 @@ export async function compactConversation(
     method: 'POST',
   });
   if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao compactar sessão'));
+  return res.json();
+}
+
+export async function fetchACPCommands(
+  refresh = false,
+): Promise<{ commands: ACPCommandItem[]; cached_at: string }> {
+  const qs = refresh ? '?refresh=1' : '';
+  const res = await fetch(`/api/acp/commands${qs}`);
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao listar comandos ACP'));
+  return res.json();
+}
+
+export async function fetchSwarmState(
+  convId: string,
+  afterSeq = 0,
+): Promise<SwarmState> {
+  const qs = afterSeq > 0 ? `?after_seq=${encodeURIComponent(String(afterSeq))}` : '';
+  const res = await fetch(`/api/conversations/${encodeURIComponent(convId)}/swarm${qs}`);
+  if (!res.ok) throw new Error(await readErrorMessage(res, 'Falha ao consultar board do Swarm'));
   return res.json();
 }
 

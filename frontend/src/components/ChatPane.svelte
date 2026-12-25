@@ -21,6 +21,7 @@
     createJob,
     fetchConversation,
     fetchFeatures,
+    fetchSwarmState,
     fetchWatchdog,
     forkConversation,
     getAGYUsage,
@@ -29,6 +30,7 @@
     submitFeedback,
     transcribeAudio,
     uploadFile,
+    type ACPCommandItem,
     type ApprovalNeededState,
     type ChatMessage,
     type EvolutionProposal,
@@ -37,6 +39,7 @@
     type PermissionMode,
     type QuestionNeededState,
     type SlashCommandItem,
+    type TurnUsageInfo,
   } from "../lib/api";
   import {
     EFFORT_LABELS,
@@ -70,6 +73,7 @@
     defaultPermission,
     defaultEffort = "",
     slashCommands = [],
+    acpCommands = [],
     outboxFiles = [],
     outboxLoaded = false,
     pendingProposals = [],
@@ -78,6 +82,7 @@
     onOpenTerminal,
     onOpenSlashManager,
     onOpenEvolution,
+    onOpenSwarm,
     onApproveProposal,
     onRejectProposal,
     onOutboxRefresh,
@@ -102,6 +107,7 @@
     defaultPermission: PermissionMode;
     defaultEffort?: string;
     slashCommands?: SlashCommandItem[];
+    acpCommands?: ACPCommandItem[];
     outboxFiles?: OutboxFile[];
     outboxLoaded?: boolean;
     pendingProposals?: EvolutionProposal[];
@@ -114,6 +120,7 @@
     onOpenTerminal: () => void;
     onOpenSlashManager?: () => void;
     onOpenEvolution?: () => void;
+    onOpenSwarm?: (convId: string) => void;
     onApproveProposal?: (id: string) => Promise<void>;
     onRejectProposal?: (id: string) => Promise<void>;
     onOutboxRefresh?: () => Promise<void> | void;
@@ -142,6 +149,11 @@
   let dirPopoverOpen = $state(false);
   let newDirInput = $state("");
   let sessionActionBusy = $state<"fork" | "compact" | null>(null);
+  let hasSwarm = $state(false);
+  let swarmTitle = $state("");
+  let swarmActiveCount = $state(0);
+  let questionRound = $state(0);
+  let latestUsage = $state<TurnUsageInfo | null>(null);
   let userTouchedModel = false;
   let userTouchedPerm = false;
   let userTouchedEffort = false;
@@ -277,21 +289,55 @@
     showScrollBottomBtn = distanceFromBottom > 120;
   }
 
+  const LOCAL_ONLY_COMMANDS = new Set([
+    "/clear",
+    "/evolve",
+    "/plan",
+    "/status",
+    "/fork",
+    "/compact",
+    "/usage",
+    "/diff",
+    "/mem",
+  ]);
+  const PREFILL_COMMANDS = new Set([
+    "/swarm",
+    "/grill-me",
+    "/plan /grill-me",
+    "/goal",
+    "/boost",
+    "/teamwork",
+    "/schedule",
+    "/browser",
+    "/btw",
+  ]);
+
   const builtinSlashCommands = [
-    { cmd: "/usage", desc: "Cota restante de tokens/modelos" },
-    { cmd: "/fork", desc: "Bifurcar sessão atual (session/fork)" },
-    { cmd: "/compact", desc: "Compactar histórico da sessão" },
-    { cmd: "/diff", desc: "Exibir git status e diff atual" },
-    { cmd: "/mem", desc: "Consultar memória persistente (ai-memory)" },
-    { cmd: "/evolve", desc: "Relatório de Evolução do Aegys (1 clique)" },
-    { cmd: "/plan", desc: "Ativar modo Planejamento (Leitura)" },
-    { cmd: "/clear", desc: "Limpar e iniciar nova conversa" },
-    { cmd: "/status", desc: "Status do Watchdog & recursos" },
+    { cmd: "/swarm", desc: "Equipe paralela de agentes (Preview · consome mais cota)", source: "AGY" as const },
+    { cmd: "/grill-me", desc: "Entrevista guiada para alinhar plano antes de codar", source: "AGY" as const },
+    { cmd: "/plan /grill-me", desc: "Entrevista + plano estruturado", source: "AGY" as const },
+    { cmd: "/goal", desc: "Executar continuamente até verificar objetivo concluído", source: "AGY" as const },
+    { cmd: "/boost", desc: "Raciocínio multi-agente para bugs complexos", source: "AGY" as const },
+    { cmd: "/teamwork", desc: "Equipe autônoma para projetos grandes", source: "AGY" as const },
+    { cmd: "/learn", desc: "Capturar regras ou skills da sessão", source: "AGY" as const },
+    { cmd: "/schedule", desc: "Agendar execução única ou recorrente", source: "AGY" as const },
+    { cmd: "/browser", desc: "Delegar tarefas web ao subagente browser", source: "AGY" as const },
+    { cmd: "/btw", desc: "Pergunta lateral rápida sem alterar histórico", source: "AGY" as const },
+    { cmd: "/usage", desc: "Cota restante de tokens/modelos", source: "GW" as const },
+    { cmd: "/fork", desc: "Bifurcar sessão atual (session/fork)", source: "GW" as const },
+    { cmd: "/compact", desc: "Compactar histórico da sessão", source: "GW" as const },
+    { cmd: "/diff", desc: "Exibir git status e diff atual", source: "GW" as const },
+    { cmd: "/mem", desc: "Consultar memória persistente (ai-memory)", source: "GW" as const },
+    { cmd: "/evolve", desc: "Relatório de Evolução do Aegys (1 clique)", source: "GW" as const },
+    { cmd: "/plan", desc: "Ativar modo Planejamento (Leitura)", source: "GW" as const },
+    { cmd: "/clear", desc: "Limpar e iniciar nova conversa", source: "GW" as const },
+    { cmd: "/status", desc: "Status do Watchdog & recursos", source: "GW" as const },
   ];
 
   type PaletteCommandEntry = {
     cmd: string;
     desc: string;
+    source?: "AGY" | "Skill" | "GW";
     custom?: SlashCommandItem;
   };
 
@@ -307,17 +353,57 @@
   });
 
   let paletteEntries = $derived.by((): PaletteCommandEntry[] => {
-    const all: PaletteCommandEntry[] = [
-      ...slashCommands.map((c) => ({
+    const seen = new Set<string>();
+    const all: PaletteCommandEntry[] = [];
+    for (const c of slashCommands) {
+      const k = c.command.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      all.push({
         cmd: c.command,
         desc: c.description || c.prompt_template,
         custom: c,
-      })),
-      ...builtinSlashCommands.map((b) => ({ cmd: b.cmd, desc: b.desc })),
-    ];
+      });
+    }
+    for (const b of builtinSlashCommands) {
+      const k = b.cmd.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      all.push({ cmd: b.cmd, desc: b.desc, source: b.source });
+    }
+    for (const ac of acpCommands) {
+      if (ac.category !== "skill") continue;
+      const cmdStr = `/${ac.name}`;
+      const k = cmdStr.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      all.push({
+        cmd: cmdStr,
+        desc: ac.description || "Skill instalada no host",
+        source: "Skill",
+      });
+    }
     if (!slashFilterToken) return all;
     return all.filter((item) => item.cmd.toLowerCase().startsWith(slashFilterToken));
   });
+
+  async function refreshSwarmBadge(cid: string | null) {
+    if (!cid || cid.startsWith("local-")) {
+      hasSwarm = false;
+      swarmTitle = "";
+      swarmActiveCount = 0;
+      return;
+    }
+    try {
+      const st = await fetchSwarmState(cid, 0);
+      if (conversationId !== cid) return;
+      hasSwarm = Boolean(st.has_swarm);
+      swarmTitle = st.title || "";
+      swarmActiveCount = st.active_count || 0;
+    } catch {
+      // keep existing indicator silently on transient error
+    }
+  }
 
   function expandSlashPrompt(template: string, rawArgs: string): string {
     const args = rawArgs.trim();
@@ -454,6 +540,17 @@
     );
   }
 
+  async function handleCancelQuestion() {
+    if (!questionNeeded) return;
+    await submitJobReply(
+      {
+        request_id: questionNeeded.request_id,
+        action: "cancel",
+      },
+      "Entrevista encerrada.",
+    );
+  }
+
   async function handleRespondApproval(optionId: string) {
     if (!approvalNeeded?.request_id) return;
     await submitJobReply(
@@ -548,6 +645,9 @@
                 localStorage.setItem(convStorageKey, ev.conversation_id);
                 notifyMeta();
               }
+              if (ev.tier) {
+                latestUsage = { ...(latestUsage ?? {}), tier_name: String(ev.tier) };
+              }
               setProgressFloor(18);
             } else if (ev.type === "delta") {
               messages[agentIdx].content += ev.text;
@@ -597,6 +697,7 @@
                   : `Concluído: ${tName}`;
               scrollToBottom();
             } else if (ev.type === "question_needed") {
+              questionRound += 1;
               questionNeeded = {
                 request_id: String(ev.request_id || ""),
                 message: String(ev.message || "Pergunta interativa do AGY"),
@@ -607,6 +708,32 @@
               setProgressFloor(68);
               liveStatus = "Aguardando suas respostas...";
               scrollToBottom();
+            } else if (ev.type === "auto_approved") {
+              const list = [...(messages[agentIdx].auto_approved_actions ?? [])];
+              list.push({
+                tool: String(ev.tool || "edit_file"),
+                command: ev.command ? String(ev.command) : undefined,
+                files: Array.isArray(ev.files) ? ev.files.map(String) : undefined,
+                diffs: Array.isArray(ev.diffs) ? ev.diffs : undefined,
+                reason: ev.reason ? String(ev.reason) : undefined,
+                timestamp: String(ev.timestamp || new Date().toISOString()),
+              });
+              messages[agentIdx].auto_approved_actions = list;
+              messages = messages;
+              const label =
+                Array.isArray(ev.files) && ev.files.length > 0
+                  ? ev.files.join(", ").slice(0, 36)
+                  : String(ev.tool || "código");
+              liveStatus = `Auto-aprovado (Autônomo): ${label}`;
+              scrollToBottom();
+            } else if (ev.type === "swarm_update") {
+              hasSwarm = true;
+              liveStatus = `Swarm ativo: ${String(ev.tool || "swarm")}`;
+              scrollToBottom();
+            } else if (ev.type === "usage_update") {
+              if (ev.usage && typeof ev.usage === "object") {
+                latestUsage = ev.usage as TurnUsageInfo;
+              }
             } else if (ev.type === "question_resolved") {
               if (!ev.request_id || questionNeeded?.request_id === ev.request_id) {
                 questionNeeded = null;
@@ -641,6 +768,7 @@
             } else if (ev.type === "done") {
               questionNeeded = null;
               approvalNeeded = null;
+              questionRound = 0;
               jobFinished = true;
               jobProgress = 100;
               liveStatus = "Concluído";
@@ -659,6 +787,19 @@
               if (Array.isArray(ev.tool_timeline) && ev.tool_timeline.length > 0) {
                 messages[agentIdx].tool_timeline = ev.tool_timeline;
                 messages = messages;
+              }
+              if (Array.isArray(ev.auto_approved_actions) && ev.auto_approved_actions.length > 0) {
+                messages[agentIdx].auto_approved_actions = ev.auto_approved_actions;
+                messages = messages;
+              }
+              if (ev.turn_usage && typeof ev.turn_usage === "object") {
+                messages[agentIdx].turn_usage = ev.turn_usage as TurnUsageInfo;
+                latestUsage = ev.turn_usage as TurnUsageInfo;
+                messages = messages;
+              }
+              if (ev.has_swarm || hasSwarm) {
+                hasSwarm = true;
+                void refreshSwarmBadge(ev.conversation_id || conversationId);
               }
               if (!messages[agentIdx].content.trim()) {
                 if (ev.response && String(ev.response).trim()) {
@@ -850,7 +991,7 @@
       if (
         !rawArgs &&
         filesToSend.length === 0 &&
-        builtinSlashCommands.some((b) => b.cmd === cmdToken)
+        LOCAL_ONLY_COMMANDS.has(cmdToken)
       ) {
         await runSlashCommand(cmdToken);
         return;
@@ -894,6 +1035,16 @@
     }
 
     slashMenuOpen = false;
+    const isSkillCmd = acpCommands.some(
+      (a) => a.category === "skill" && `/${a.name}`.toLowerCase() === normalized,
+    );
+    if ((PREFILL_COMMANDS.has(normalized) || isSkillCmd) && !inlineArgs) {
+      userInput = `${cmd} `;
+      await tick();
+      syncTextareaHeight();
+      textareaEl?.focus();
+      return;
+    }
     userInput = "";
     if (textareaEl) textareaEl.style.height = "auto";
     if (normalized === "/clear") {
@@ -1022,8 +1173,16 @@
       localStorage.setItem(convStorageKey, id);
       messages = data.messages || [];
       sessionTitle = data.title || titleHint || "";
+      hasSwarm = false;
+      swarmTitle = "";
+      swarmActiveCount = 0;
+      questionRound = 0;
+      latestUsage = null;
       notifyMeta(sessionTitle);
       await scrollToBottom();
+      if (!id.startsWith("local-")) {
+        void refreshSwarmBadge(id);
+      }
 
       if (data.active_job_id) {
         activeJobId = data.active_job_id;
@@ -1042,6 +1201,11 @@
     clearActiveJob();
     conversationId = null;
     sessionTitle = "";
+    hasSwarm = false;
+    swarmTitle = "";
+    swarmActiveCount = 0;
+    questionRound = 0;
+    latestUsage = null;
     localStorage.removeItem(convStorageKey);
     messages = [];
     notifyMeta("");
@@ -1913,6 +2077,24 @@
                 <Button
                   variant="outline"
                   size="sm"
+                  onclick={() => runSlashCommand("/grill-me")}
+                >
+                  <Icon name="message-circle" size={13} class="text-accent-foreground" />
+                  <span>Grill Me</span>
+                  <Kbd class="hidden sm:inline-flex">/grill-me</Kbd>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onclick={() => runSlashCommand("/swarm")}
+                >
+                  <Icon name="users" size={13} class="text-accent-foreground" />
+                  <span>Swarm</span>
+                  <Kbd class="hidden sm:inline-flex">/swarm</Kbd>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
                   onclick={() => runSlashCommand("/status")}
                 >
                   <Icon name="cpu" size={13} class="text-accent-foreground" />
@@ -2063,6 +2245,31 @@
                       </div>
                     </div>
                   {:else}
+                    {#if msg.auto_approved_actions && msg.auto_approved_actions.length > 0}
+                      <details class="mb-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px]">
+                        <summary class="cursor-pointer select-none flex items-center gap-1.5 font-medium text-amber-300">
+                          <Icon name="zap" size={12} class="shrink-0" />
+                          <span>
+                            {msg.auto_approved_actions.length} alteração{msg.auto_approved_actions.length === 1 ? "" : "ões"} de código auto-aprovada{msg.auto_approved_actions.length === 1 ? "" : "s"} no modo Autônomo — ver detalhes
+                          </span>
+                        </summary>
+                        <div class="mt-2 space-y-2 border-t border-amber-500/25 pt-2">
+                          {#each msg.auto_approved_actions as act}
+                            <div class="space-y-1 text-[10px]">
+                              <div class="flex flex-wrap items-center justify-between gap-1 font-mono">
+                                <span class="font-semibold text-foreground">{act.tool}</span>
+                                {#if act.files && act.files.length > 0}
+                                  <span class="text-amber-200 break-all">{act.files.join(", ")}</span>
+                                {/if}
+                              </div>
+                              {#if act.diffs && act.diffs.length > 0}
+                                <DiffPreview diffs={act.diffs} />
+                              {/if}
+                            </div>
+                          {/each}
+                        </div>
+                      </details>
+                    {/if}
                     {#if msg.tool_timeline && msg.tool_timeline.length > 0}
                       <details class="mb-2 rounded-lg border border-border/70 bg-muted/40 px-2.5 py-1.5 text-[11px]">
                         <summary class="cursor-pointer select-none font-mono text-muted-foreground hover:text-foreground">
@@ -2359,14 +2566,44 @@
         </div>
       {/if}
 
+      <!-- Swarm Active Banner -->
+      {#if hasSwarm && conversationId}
+        <div transition:fly={{ y: 8, duration: 160, easing: cubicOut }}>
+          <Card class="px-3 py-2 bg-accent/35 border-[var(--accent-border)] flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <Icon name="users" size={14} class="text-accent-foreground shrink-0" />
+              <div class="min-w-0">
+                <div class="text-xs font-semibold text-foreground truncate">
+                  Swarm: {swarmTitle || "Sessão paralela"}
+                </div>
+                <div class="text-[10px] text-muted-foreground font-mono">
+                  {swarmActiveCount > 0 ? `${swarmActiveCount} membro(s) ativo(s)` : "Board disponível"}
+                </div>
+              </div>
+            </div>
+            <Button
+              variant="default"
+              size="xs"
+              onclick={() => onOpenSwarm?.(conversationId!)}
+              class="shrink-0"
+            >
+              <Icon name="message-circle" size={12} />
+              <span>Abrir Swarm Board</span>
+            </Button>
+          </Card>
+        </div>
+      {/if}
+
       <!-- Interactive Question Form (ACP Elicitation) -->
       {#if questionNeeded}
         <InteractiveQuestionCard
           question={questionNeeded}
+          roundNumber={questionRound}
           submitting={interactionSubmitting}
           errorText={interactionError}
           onSubmit={handleSubmitQuestion}
           onSkip={handleSkipQuestion}
+          onCancel={handleCancelQuestion}
         />
       {/if}
 
@@ -2528,6 +2765,10 @@
                       <Badge variant={item.custom.auto_submit ? "accent" : "outline"} size="xs">
                         {item.custom.model ? "Rota" : "SQL"}
                       </Badge>
+                    {:else if item.source === "AGY"}
+                      <Badge variant="accent" size="xs">AGY</Badge>
+                    {:else if item.source === "Skill"}
+                      <Badge variant="outline" size="xs">Skill</Badge>
                     {/if}
                   </div>
                   <span class="text-muted-foreground text-[11px] truncate"
@@ -2765,6 +3006,24 @@
               </div>
 
               <div class="flex flex-wrap items-center gap-1 shrink-0">
+                {#if !isLocalSelected && latestUsage && (latestUsage.context_used_pct || latestUsage.tier_name)}
+                  <Badge
+                    variant="outline"
+                    size="xs"
+                    class="tabular-nums font-mono text-[10px] shrink-0"
+                    title={latestUsage.tier_name || "Uso de contexto"}
+                  >
+                    {#if latestUsage.context_used_pct}
+                      ctx {Math.round(latestUsage.context_used_pct)}%
+                    {/if}
+                    {#if latestUsage.context_used_pct && latestUsage.tier_name}
+                      ·
+                    {/if}
+                    {#if latestUsage.tier_name}
+                      {latestUsage.tier_name}
+                    {/if}
+                  </Badge>
+                {/if}
                 {#if !isLocalSelected}
                   <Button
                     variant={sandboxMode ? "default" : "outline"}

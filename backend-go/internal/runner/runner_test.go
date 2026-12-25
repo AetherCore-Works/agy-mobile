@@ -168,3 +168,71 @@ func TestNormalizeSSHAGYArgs(t *testing.T) {
 		t.Fatalf("expected Windows agyBin prefix, got %v", got)
 	}
 }
+
+func TestGetSwarmStateAndParsing(t *testing.T) {
+	tmp := t.TempDir()
+	brain := filepath.Join(tmp, "brain")
+	swarmDir := filepath.Join(brain, "swarm-conv-1", ".system_generated", "swarm")
+	if err := os.MkdirAll(swarmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(swarmDir, "swarm.json"), []byte(`{"version":1,"backend":"local","swarm_id":"swarm-conv-1","created_at":"2026-12-24T10:00:00Z"}`), 0o644)
+	_ = os.WriteFile(filepath.Join(swarmDir, "members.json"), []byte(`{
+		"title": "Test Swarm",
+		"members": {
+			"verifier": {"conversation_id":"v-1","role":"worker","phase":"WAITING","desired_state":"RUNNING","model":"gemini-helium-high","workspace_mode":"inherit","last_read_seq":2,"killed":false},
+			"coordinator": {"conversation_id":"swarm-conv-1","role":"coordinator","phase":"RUNNING","desired_state":"RUNNING","applied_model":"gemini-4-neon-high","workspace_mode":"inherit","last_read_seq":3,"killed":false},
+			"old-worker": {"conversation_id":"o-1","role":"worker","phase":"KILLED","desired_state":"KILLED","model":"gemini-helium-low","workspace_mode":"share","last_read_seq":1,"killed":true}
+		}
+	}`), 0o644)
+	_ = os.WriteFile(filepath.Join(swarmDir, "plan.json"), []byte(`{
+		"goal": {"title": "Ship v1.5", "line": "Parallel build and verify"},
+		"tasks": {"verifier": "Run tests"},
+		"threads": [{"id": "t-1", "title": "Verify", "goal": "Green tests", "tasks": ["verifier"]}]
+	}`), 0o644)
+	board := `{"seq":1,"agent":"coordinator","text":"@verifier Please verify @all changes","time":"2026-12-24 10:01:00","kind":"brief"}
+{"seq":2,"agent":"verifier","text":"@coordinator [done] All tests pass!","time":"2026-12-24 10:02:00","kind":"post"}
+{"seq":3,"agent":"coordinator","text":"Thanks @verifier","time":"2026-12-24 10:03:00","kind":"post"}
+`
+	_ = os.WriteFile(filepath.Join(swarmDir, "board.jsonl"), []byte(board), 0o644)
+
+	t.Setenv("AGY_BRAIN_DIR", brain)
+	r := NewLocalRunner(config.Load())
+
+	if _, err := r.GetSwarmState(context.Background(), "../escape", 0); err == nil {
+		t.Fatal("expected error for path traversal conv ID")
+	}
+
+	missing, err := r.GetSwarmState(context.Background(), "no-such-conv", 0)
+	if err != nil || missing.HasSwarm {
+		t.Fatalf("expected HasSwarm=false for missing dir, got %+v err=%v", missing, err)
+	}
+
+	state, err := r.GetSwarmState(context.Background(), "swarm-conv-1", 0)
+	if err != nil || !state.HasSwarm {
+		t.Fatalf("expected HasSwarm=true, got %+v err=%v", state, err)
+	}
+	if state.Title != "Test Swarm" || state.TotalPosts != 3 || state.LatestSeq != 3 || len(state.Posts) != 3 {
+		t.Fatalf("unexpected state metadata: %+v", state)
+	}
+	if state.ActiveCount != 2 {
+		t.Fatalf("expected ActiveCount=2 (coordinator+verifier running/desired RUNNING), got %d", state.ActiveCount)
+	}
+	if len(state.Members) != 3 || state.Members[0].Name != "coordinator" || state.Members[1].Name != "verifier" || state.Members[2].Name != "old-worker" {
+		t.Fatalf("unexpected member ordering: %+v", state.Members)
+	}
+	if !reflect.DeepEqual(state.Posts[0].Mentions, []string{"verifier", "all"}) {
+		t.Fatalf("unexpected mentions: %+v", state.Posts[0].Mentions)
+	}
+	if !state.Posts[1].IsDone {
+		t.Fatalf("expected post #2 IsDone=true: %+v", state.Posts[1])
+	}
+	if state.Plan == nil || state.Plan.Goal.Title != "Ship v1.5" || len(state.Plan.Threads) != 1 {
+		t.Fatalf("unexpected plan: %+v", state.Plan)
+	}
+
+	delta, err := r.GetSwarmState(context.Background(), "swarm-conv-1", 2)
+	if err != nil || delta.TotalPosts != 3 || delta.LatestSeq != 3 || len(delta.Posts) != 1 || delta.Posts[0].Seq != 3 {
+		t.Fatalf("unexpected afterSeq=2 result: %+v err=%v", delta, err)
+	}
+}

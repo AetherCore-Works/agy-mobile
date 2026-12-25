@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -290,4 +292,280 @@ print(json.dumps(res))'`
 	var data TelemetryData
 	_ = json.Unmarshal([]byte(stdout), &data)
 	return data
+}
+
+// --- Native AGY Swarm State Reader ---
+
+const (
+	swarmMaxMetaBytes  = 256 * 1024
+	swarmMaxBoardBytes = 2 * 1024 * 1024
+)
+
+var swarmMentionRe = regexp.MustCompile(`@([a-zA-Z0-9][a-zA-Z0-9_-]*)`)
+
+func extractSwarmMentions(text string) []string {
+	matches := swarmMentionRe.FindAllStringSubmatch(text, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(matches))
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		name := strings.ToLower(m[1])
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, m[1])
+	}
+	return out
+}
+
+func readBoundedFile(path string, maxBytes int64, tail bool) []byte {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	if !tail || info.Size() <= maxBytes {
+		b, err := io.ReadAll(io.LimitReader(f, maxBytes))
+		if err != nil {
+			return nil
+		}
+		return b
+	}
+	offset := info.Size() - maxBytes
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return nil
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil {
+		return nil
+	}
+	if idx := bytes.IndexByte(b, '\n'); idx >= 0 && idx+1 < len(b) {
+		return b[idx+1:]
+	}
+	return b
+}
+
+func parseSwarmState(convID string, swarmRaw, membersRaw, planRaw, boardRaw []byte, afterSeq int) *SwarmState {
+	state := &SwarmState{
+		HasSwarm:       true,
+		ConversationID: convID,
+		Members:        []SwarmMember{},
+		Posts:          []SwarmBoardPost{},
+	}
+
+	if len(swarmRaw) > 0 {
+		var meta struct {
+			Backend   string `json:"backend"`
+			SwarmID   string `json:"swarm_id"`
+			CreatedAt string `json:"created_at"`
+		}
+		if json.Unmarshal(swarmRaw, &meta) == nil {
+			state.Backend = meta.Backend
+			state.SwarmID = meta.SwarmID
+			state.CreatedAt = meta.CreatedAt
+		}
+	}
+
+	if len(membersRaw) > 0 {
+		var mf struct {
+			Title   string `json:"title"`
+			Members map[string]struct {
+				ConversationID string `json:"conversation_id"`
+				Role           string `json:"role"`
+				DesiredState   string `json:"desired_state"`
+				AppliedModel   string `json:"applied_model"`
+				DesiredModel   string `json:"desired_model"`
+				Model          string `json:"model"`
+				WorkspaceMode  string `json:"workspace_mode"`
+				Phase          string `json:"phase"`
+				LastReadSeq    int    `json:"last_read_seq"`
+				Killed         bool   `json:"killed"`
+			} `json:"members"`
+		}
+		if json.Unmarshal(membersRaw, &mf) == nil {
+			state.Title = strings.TrimSpace(mf.Title)
+			for name, entry := range mf.Members {
+				model := strings.TrimSpace(entry.Model)
+				if model == "" {
+					model = strings.TrimSpace(entry.AppliedModel)
+				}
+				if model == "" {
+					model = strings.TrimSpace(entry.DesiredModel)
+				}
+				m := SwarmMember{
+					Name:           name,
+					ConversationID: entry.ConversationID,
+					Role:           entry.Role,
+					Phase:          entry.Phase,
+					DesiredState:   entry.DesiredState,
+					Model:          model,
+					WorkspaceMode:  entry.WorkspaceMode,
+					LastReadSeq:    entry.LastReadSeq,
+					Killed:         entry.Killed,
+				}
+				if !m.Killed {
+					phase := strings.ToUpper(strings.TrimSpace(m.Phase))
+					desired := strings.ToUpper(strings.TrimSpace(m.DesiredState))
+					if phase == "RUNNING" || phase == "WORKING" || desired == "RUNNING" || desired == "WORKING" {
+						state.ActiveCount++
+					}
+				}
+				state.Members = append(state.Members, m)
+			}
+			sort.Slice(state.Members, func(i, j int) bool {
+				a, b := state.Members[i], state.Members[j]
+				rank := func(m SwarmMember) int {
+					if m.Role == "coordinator" || m.Name == "coordinator" {
+						return 0
+					}
+					if m.Killed {
+						return 2
+					}
+					return 1
+				}
+				ra, rb := rank(a), rank(b)
+				if ra != rb {
+					return ra < rb
+				}
+				return strings.ToLower(a.Name) < strings.ToLower(b.Name)
+			})
+		}
+	}
+
+	if len(planRaw) > 0 {
+		var plan SwarmPlan
+		if json.Unmarshal(planRaw, &plan) == nil {
+			if plan.Tasks == nil {
+				plan.Tasks = map[string]string{}
+			}
+			if plan.Threads == nil {
+				plan.Threads = []SwarmThread{}
+			}
+			state.Plan = &plan
+		}
+	}
+
+	if len(boardRaw) > 0 {
+		scanner := bufio.NewScanner(bytes.NewReader(boardRaw))
+		scanner.Buffer(make([]byte, 32*1024), 512*1024)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			var raw struct {
+				Seq       int    `json:"seq"`
+				Agent     string `json:"agent"`
+				Text      string `json:"text"`
+				Time      string `json:"time"`
+				Kind      string `json:"kind"`
+				RequestID string `json:"request_id"`
+			}
+			if json.Unmarshal([]byte(line), &raw) != nil || raw.Seq <= 0 {
+				continue
+			}
+			state.TotalPosts++
+			if raw.Seq > state.LatestSeq {
+				state.LatestSeq = raw.Seq
+			}
+			if raw.Seq <= afterSeq {
+				continue
+			}
+			state.Posts = append(state.Posts, SwarmBoardPost{
+				Seq:       raw.Seq,
+				Agent:     raw.Agent,
+				Text:      raw.Text,
+				Time:      raw.Time,
+				Kind:      raw.Kind,
+				RequestID: raw.RequestID,
+				Mentions:  extractSwarmMentions(raw.Text),
+				IsDone:    strings.Contains(strings.ToLower(raw.Text), "[done]"),
+			})
+		}
+	}
+
+	return state
+}
+
+func (r *LocalRunner) GetSwarmState(_ context.Context, convID string, afterSeq int) (*SwarmState, error) {
+	cleanID, err := validateConversationID(convID)
+	if err != nil {
+		return nil, err
+	}
+	swarmDir := filepath.Join(filepath.Clean(r.brainDir()), cleanID, ".system_generated", "swarm")
+	info, err := os.Stat(swarmDir)
+	if err != nil || !info.IsDir() {
+		return &SwarmState{
+			HasSwarm:       false,
+			ConversationID: cleanID,
+			Members:        []SwarmMember{},
+			Posts:          []SwarmBoardPost{},
+		}, nil
+	}
+	swarmRaw := readBoundedFile(filepath.Join(swarmDir, "swarm.json"), swarmMaxMetaBytes, false)
+	membersRaw := readBoundedFile(filepath.Join(swarmDir, "members.json"), swarmMaxMetaBytes, false)
+	planRaw := readBoundedFile(filepath.Join(swarmDir, "plan.json"), swarmMaxMetaBytes, false)
+	boardRaw := readBoundedFile(filepath.Join(swarmDir, "board.jsonl"), swarmMaxBoardBytes, true)
+	return parseSwarmState(cleanID, swarmRaw, membersRaw, planRaw, boardRaw, afterSeq), nil
+}
+
+func (r *SSHRunner) GetSwarmState(ctx context.Context, convID string, afterSeq int) (*SwarmState, error) {
+	cleanID, err := validateConversationID(convID)
+	if err != nil {
+		return nil, err
+	}
+	t := r.resolveTarget(ctx)
+	var cmdStr string
+	if t.osName == "windows" {
+		cmdStr = fmt.Sprintf(
+			`powershell -NoProfile -Command "$bid=%s; $b=if($env:AGY_BRAIN_DIR){$env:AGY_BRAIN_DIR}else{Join-Path $env:USERPROFILE '.gemini\antigravity-cli\brain'}; $d=Join-Path (Join-Path (Join-Path $b $bid) '.system_generated') 'swarm'; if(-not (Test-Path -LiteralPath $d -PathType Container)){'{\"exists\":false}';exit}; function rf($n,$m,$tl){$p=Join-Path $d $n; if(-not (Test-Path -LiteralPath $p -PathType Leaf)){return ''}; $fi=Get-Item -LiteralPath $p; if($tl -and $fi.Length -gt $m){$fs=[IO.File]::OpenRead($p); try{$fs.Seek(-$m,[IO.SeekOrigin]::End)|Out-Null; $buf=New-Object byte[] $m; [void]$fs.Read($buf,0,$m); $s=[Text.Encoding]::UTF8.GetString($buf); $i=$s.IndexOf([char]10); if($i -ge 0 -and $i+1 -lt $s.Length){return $s.Substring($i+1)}; return $s} finally{$fs.Close()}}; $c=[IO.File]::ReadAllBytes($p); if($c.Length -gt $m){$c=$c[0..($m-1)]}; return [Text.Encoding]::UTF8.GetString($c)}; $o=@{exists=$true;swarm=(rf 'swarm.json' 262144 $false);members=(rf 'members.json' 262144 $false);plan=(rf 'plan.json' 262144 $false);board=(rf 'board.jsonl' 2097152 $true)}; ConvertTo-Json -InputObject $o -Compress"`,
+			winPowerShellQuote(cleanID),
+		)
+	} else {
+		cmdStr = fmt.Sprintf(
+			`python3 -c 'import os,sys,json; bid=sys.argv[1]; b=os.path.normpath(os.environ.get("AGY_BRAIN_DIR") or os.path.expanduser("~/.gemini/antigravity-cli/brain")); d=os.path.join(b,bid,".system_generated","swarm");
+if not os.path.isdir(d): print(json.dumps({"exists":False})); sys.exit(0)
+def rf(n,m,tl):
+ p=os.path.join(d,n)
+ if not os.path.isfile(p): return ""
+ sz=os.path.getsize(p)
+ with open(p,"rb") as f:
+  if tl and sz>m:
+   f.seek(sz-m); raw=f.read(m); i=raw.find(b"\n"); return raw[i+1:].decode("utf-8","replace") if i>=0 else raw.decode("utf-8","replace")
+  return f.read(m).decode("utf-8","replace")
+print(json.dumps({"exists":True,"swarm":rf("swarm.json",262144,False),"members":rf("members.json",262144,False),"plan":rf("plan.json",262144,False),"board":rf("board.jsonl",2097152,True)}))' %s`,
+			shellQuote(cleanID),
+		)
+	}
+	stdout, err := r.runSSH(ctx, cmdStr, 6*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(stdout) == "" {
+		return &SwarmState{HasSwarm: false, ConversationID: cleanID, Members: []SwarmMember{}, Posts: []SwarmBoardPost{}}, nil
+	}
+	var env struct {
+		Exists  bool   `json:"exists"`
+		Swarm   string `json:"swarm"`
+		Members string `json:"members"`
+		Plan    string `json:"plan"`
+		Board   string `json:"board"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &env); err != nil {
+		return nil, err
+	}
+	if !env.Exists {
+		return &SwarmState{HasSwarm: false, ConversationID: cleanID, Members: []SwarmMember{}, Posts: []SwarmBoardPost{}}, nil
+	}
+	return parseSwarmState(cleanID, []byte(env.Swarm), []byte(env.Members), []byte(env.Plan), []byte(env.Board), afterSeq), nil
 }

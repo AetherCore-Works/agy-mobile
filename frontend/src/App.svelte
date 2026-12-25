@@ -18,6 +18,7 @@
     approveEvolutionProposal,
     deleteConversation,
     enableBrowserWebPush,
+    fetchACPCommands,
     fetchAuthStatus,
     fetchEvolutionReport,
     fetchFeatures,
@@ -36,6 +37,7 @@
     showBrowserNotification,
     triggerWol,
     updateSettings,
+    type ACPCommandItem,
     type AlertEvent,
     type ChatMessage,
     type EvolutionReport,
@@ -133,6 +135,9 @@
   let defaultModel = $state("gemini-4-hydrogen-high");
   let defaultPermission = $state<PermissionMode>("copilot");
   let targetHostName = $state("");
+  let acpCommands = $state<ACPCommandItem[]>([]);
+  let swarmOpen = $state(false);
+  let swarmConvId = $state<string | null>(null);
 
   let hostLabel = $derived(
     targetHostName
@@ -510,6 +515,11 @@
       if (loadedModels.length > 0) models = loadedModels;
       usageReport = null;
       void refreshUsage(false);
+      void fetchACPCommands(true)
+        .then((res) => {
+          acpCommands = res.commands || [];
+        })
+        .catch(() => {});
     } catch {
       // ignore
     }
@@ -765,6 +775,11 @@
 
     if (targetOnline) {
       void refreshUsage(false);
+      void fetchACPCommands(false)
+        .then((res) => {
+          acpCommands = res.commands || [];
+        })
+        .catch(() => {});
     }
 
     const convParam = new URLSearchParams(window.location.search).get("conv");
@@ -1455,6 +1470,7 @@
         {defaultPermission}
         defaultEffort={settings.default_effort || ""}
         {slashCommands}
+        {acpCommands}
         {outboxFiles}
         {outboxLoaded}
         pendingProposals={pendingEvolutionProposals}
@@ -1463,6 +1479,10 @@
         onOpenTerminal={() => (terminalOpen = true)}
         onOpenSlashManager={() => (slashModalOpen = true)}
         onOpenEvolution={() => (evolutionOpen = true)}
+        onOpenSwarm={(cid) => {
+          swarmConvId = cid;
+          swarmOpen = true;
+        }}
         onApproveProposal={handleApproveEvolutionProposal}
         onRejectProposal={handleRejectEvolutionProposal}
         onOutboxRefresh={refreshStatusAndOutbox}
@@ -1593,6 +1613,20 @@
   />
 {/if}
 
+{#if swarmOpen}
+  {#await import("./components/SwarmModal.svelte") then { default: SwarmModal }}
+    <SwarmModal
+      bind:open={swarmOpen}
+      conversationId={swarmConvId}
+      onClose={() => {
+        swarmOpen = false;
+      }}
+      onOpenWorker={(workerConvId, label) => {
+        paneRefs[focusedTabId]?.loadConversation(workerConvId, label);
+      }}
+    />
+  {/await}
+{/if}
 {#if terminalOpen}
   {#await import("./components/TerminalModal.svelte") then { default: TerminalModal }}
     <TerminalModal

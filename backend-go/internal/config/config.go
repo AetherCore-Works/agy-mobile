@@ -323,8 +323,13 @@ func Load() GatewaySettings {
 		"webhooks":     boolEnv("ENABLE_WEBHOOKS", false),
 		"whatsapp_bot": boolEnv("ENABLE_WHATSAPP_BOT", false),
 		"discord_bot":  boolEnv("ENABLE_DISCORD_BOT", false),
-		"telegram_bot": boolEnv("ENABLE_TELEGRAM_BOT", telegramToken != "" && len(telegramAllowed) > 0),
+		"telegram_bot":                 boolEnv("ENABLE_TELEGRAM_BOT", telegramToken != "" && len(telegramAllowed) > 0),
+		"swarm":                        true,
+		"grill_me":                     true,
+		"autonomous_code_auto_approve": true,
+		"acp_dynamic_commands":         true,
 		"slash_commands": []string{
+			"/swarm", "/grill-me", "/goal", "/boost", "/teamwork", "/learn", "/btw",
 			"/compact", "/usage", "/diff", "/mem", "/plan", "/clear", "/status", "/evolve",
 		},
 	}

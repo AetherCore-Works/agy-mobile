@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/db"
 	"github.com/Phoenix7290/agy-mobile-gateway/backend-go/internal/runner"
 	"github.com/google/uuid"
 )
@@ -39,8 +41,9 @@ type RespondRequest struct {
 
 // QuestionOption represents one selectable choice in an elicitation question.
 type QuestionOption struct {
-	Const string `json:"const"`
-	Title string `json:"title"`
+	Const       string `json:"const"`
+	Title       string `json:"title"`
+	Recommended bool   `json:"recommended,omitempty"`
 }
 
 // QuestionItem represents a parsed question from an ACP elicitation/create payload.
@@ -49,8 +52,35 @@ type QuestionItem struct {
 	OtherKey      string           `json:"other_key,omitempty"`
 	Title         string           `json:"title"`
 	IsMultiSelect bool             `json:"is_multi_select"`
+	IsFreeText    bool             `json:"is_free_text,omitempty"`
 	Options       []QuestionOption `json:"options"`
 	AllowOther    bool             `json:"allow_other"`
+}
+
+// ACPCommandItem represents a slash command or skill announced by ACP available_commands_update.
+type ACPCommandItem struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Category    string `json:"category"` // "native" | "skill"
+}
+
+// AutoApprovedAction records a code/file edit auto-approved in autonomous mode for post-action audit.
+type AutoApprovedAction struct {
+	Tool      string             `json:"tool"`
+	Command   string             `json:"command,omitempty"`
+	Files     []string           `json:"files,omitempty"`
+	Diffs     []ApprovalDiffHunk `json:"diffs,omitempty"`
+	Reason    string             `json:"reason,omitempty"`
+	Timestamp string             `json:"timestamp"`
+}
+
+// TurnUsageInfo captures context window utilization and plan tier reported by AGY ACP.
+type TurnUsageInfo struct {
+	InputTokens       int     `json:"input_tokens,omitempty"`
+	OutputTokens      int     `json:"output_tokens,omitempty"`
+	ContextUsedPct    float64 `json:"context_used_pct,omitempty"`
+	ContextWindowSize int     `json:"context_window_size,omitempty"`
+	TierName          string  `json:"tier_name,omitempty"`
 }
 
 // PermissionOption represents one approval option from ACP session/request_permission.
@@ -71,6 +101,7 @@ type ApprovalDiffHunk struct {
 
 type acpCapabilities struct {
 	ImagePrompt           bool
+	AudioPrompt           bool
 	EmbeddedContext       bool
 	Fork                  bool
 	List                  bool
@@ -78,6 +109,9 @@ type acpCapabilities struct {
 	Close                 bool
 	AdditionalDirectories bool
 	SystemPromptAppend    bool
+	Tier                  bool
+	AutoReview            bool
+	TurnUsage             bool
 }
 
 type acpConfigOption struct {
@@ -98,6 +132,7 @@ func parseACPCapabilities(raw json.RawMessage) acpCapabilities {
 		AgentCapabilities struct {
 			PromptCapabilities struct {
 				Image           bool `json:"image"`
+				Audio           bool `json:"audio"`
 				EmbeddedContext bool `json:"embeddedContext"`
 			} `json:"promptCapabilities"`
 			SessionCapabilities struct {
@@ -119,6 +154,9 @@ func parseACPCapabilities(raw json.RawMessage) acpCapabilities {
 					SystemPrompt struct {
 						Append bool `json:"append"`
 					} `json:"systemPrompt"`
+					Tier       bool `json:"tier"`
+					AutoReview bool `json:"autoReview"`
+					TurnUsage  bool `json:"turnUsage"`
 				} `json:"antigravity"`
 			} `json:"_meta"`
 		} `json:"agentCapabilities"`
@@ -133,6 +171,7 @@ func parseACPCapabilities(raw json.RawMessage) acpCapabilities {
 	}
 	return acpCapabilities{
 		ImagePrompt:           parsed.AgentCapabilities.PromptCapabilities.Image,
+		AudioPrompt:           parsed.AgentCapabilities.PromptCapabilities.Audio,
 		EmbeddedContext:       parsed.AgentCapabilities.PromptCapabilities.EmbeddedContext,
 		Fork:                  hasCap(sc.Fork, scs.Fork),
 		List:                  hasCap(sc.List, scs.List),
@@ -140,6 +179,9 @@ func parseACPCapabilities(raw json.RawMessage) acpCapabilities {
 		Close:                 hasCap(sc.Close, scs.Close),
 		AdditionalDirectories: hasCap(sc.AdditionalDirectories, scs.AdditionalDirectories),
 		SystemPromptAppend:    parsed.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append,
+		Tier:                  parsed.AgentCapabilities.Meta.Antigravity.Tier,
+		AutoReview:            parsed.AgentCapabilities.Meta.Antigravity.AutoReview,
+		TurnUsage:             parsed.AgentCapabilities.Meta.Antigravity.TurnUsage,
 	}
 }
 
@@ -172,7 +214,7 @@ func buildACPPromptBlocks(userPrompt string, attachedFiles []string, cacheDir, i
 		},
 	}
 	inlineIncluded := map[string]bool{}
-	if len(attachedFiles) == 0 || (!caps.ImagePrompt && !caps.EmbeddedContext) {
+	if len(attachedFiles) == 0 || (!caps.ImagePrompt && !caps.AudioPrompt && !caps.EmbeddedContext) {
 		return blocks, inlineIncluded
 	}
 
@@ -182,6 +224,16 @@ func buildACPPromptBlocks(userPrompt string, attachedFiles []string, cacheDir, i
 		".jpeg": "image/jpeg",
 		".webp": "image/webp",
 		".gif":  "image/gif",
+	}
+	audioExts := map[string]string{
+		".mp3":  "audio/mpeg",
+		".wav":  "audio/wav",
+		".m4a":  "audio/mp4",
+		".aac":  "audio/aac",
+		".ogg":  "audio/ogg",
+		".opus": "audio/opus",
+		".flac": "audio/flac",
+		".webm": "audio/webm",
 	}
 	textExts := map[string]string{
 		".txt":    "text/plain",
@@ -207,6 +259,7 @@ func buildACPPromptBlocks(userPrompt string, attachedFiles []string, cacheDir, i
 	}
 
 	const maxImageBytes = 5 << 20
+	const maxAudioBytes = 8 << 20
 	const maxTextBytes = 32 << 10
 
 	for _, orig := range attachedFiles {
@@ -229,6 +282,22 @@ func buildACPPromptBlocks(userPrompt string, attachedFiles []string, cacheDir, i
 						"type":     "image",
 						"data":     base64.StdEncoding.EncodeToString(raw),
 						"mimeType": imgMime,
+					})
+					inlineIncluded[orig] = true
+				}
+			}
+			continue
+		}
+		if audMime, isAud := audioExts[ext]; isAud && caps.AudioPrompt {
+			if info.Size() <= maxAudioBytes {
+				if raw, err := os.ReadFile(localPath); err == nil {
+					if m := mime.TypeByExtension(ext); m != "" {
+						audMime = strings.Split(m, ";")[0]
+					}
+					blocks = append(blocks, map[string]any{
+						"type":     "audio",
+						"data":     base64.StdEncoding.EncodeToString(raw),
+						"mimeType": audMime,
 					})
 					inlineIncluded[orig] = true
 				}
@@ -564,6 +633,9 @@ func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner,
 	seenTools := map[string]bool{}
 	toolTimeline := []ToolTimelineEntry{}
 	toolStarts := map[string]time.Time{}
+	autoApproved := []AutoApprovedAction{}
+	var latestUsage *TurnUsageInfo
+	sawSwarm := false
 
 	var reqWG sync.WaitGroup
 	readDone := make(chan struct{})
@@ -573,6 +645,12 @@ func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner,
 	go func() {
 		_, _ = io.Copy(&lockedWriter{mu: &stderrMu, w: &stderrBuf}, io.LimitReader(stderr, 8192))
 	}()
+
+	getConvID := func() string {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		return currentConvID
+	}
 
 	go func() {
 		defer close(readDone)
@@ -592,12 +670,16 @@ func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner,
 				reqWG.Add(1)
 				go func(req acpRPCMessage) {
 					defer reqWG.Done()
-					m.handleACPServerRequest(ctx, client, jobID, req)
+					m.handleACPServerRequest(ctx, client, jobID, permMode, getConvID, req, func(act AutoApprovedAction) {
+						stateMu.Lock()
+						autoApproved = append(autoApproved, act)
+						stateMu.Unlock()
+					})
 				}(msg)
 				continue
 			}
 			if msg.Method == "session/update" {
-				m.handleACPUpdate(jobID, msg.Params, &stateMu, &respBuilder, &emittedAny, &executedTools, seenTools, &toolTimeline, toolStarts)
+				m.handleACPUpdate(jobID, getConvID(), msg.Params, &stateMu, &respBuilder, &emittedAny, &executedTools, seenTools, &toolTimeline, toolStarts, &sawSwarm, &latestUsage)
 				continue
 			}
 			if len(msg.ID) > 0 && msg.Method == "" {
@@ -664,9 +746,11 @@ func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner,
 	}
 
 	var sessParsed acpSessionResult
+	var sessRaw json.RawMessage
 	if currentConvID != "" {
 		sessionParams["sessionId"] = currentConvID
-		sessRaw, sessErr := client.call(ctx, "session/resume", sessionParams)
+		var sessErr error
+		sessRaw, sessErr = client.call(ctx, "session/resume", sessionParams)
 		if sessErr != nil {
 			_ = stdin.Close()
 			<-readDone
@@ -676,7 +760,8 @@ func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner,
 		}
 		_ = json.Unmarshal(sessRaw, &sessParsed)
 	} else {
-		sessRaw, sessErr := client.call(ctx, "session/new", sessionParams)
+		var sessErr error
+		sessRaw, sessErr = client.call(ctx, "session/new", sessionParams)
 		if sessErr != nil {
 			_ = stdin.Close()
 			<-readDone
@@ -685,17 +770,30 @@ func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner,
 			return true
 		}
 		if json.Unmarshal(sessRaw, &sessParsed) == nil && sessParsed.SessionID != "" {
+			stateMu.Lock()
 			currentConvID = sessParsed.SessionID
+			stateMu.Unlock()
 			_ = m.store.UpdateJob(jobID, &currentConvID, nil, nil)
 			m.recordInputAttachmentsOnce(&opts.inputRecorded, currentConvID, jobID, opts.userPrompt, opts.attachedFiles)
 		}
 	}
 
-	m.emitEvent(jobID, "init", map[string]any{
+	tierName := extractACPTierName(sessRaw)
+	if tierName != "" {
+		stateMu.Lock()
+		latestUsage = &TurnUsageInfo{TierName: tierName}
+		stateMu.Unlock()
+	}
+
+	initPayload := map[string]any{
 		"type":            "init",
 		"conversation_id": nullableStr(currentConvID),
 		"model":           selectedModel,
-	})
+	}
+	if tierName != "" {
+		initPayload["tier"] = tierName
+	}
+	m.emitEvent(jobID, "init", initPayload)
 
 	if selectedModel != "" {
 		if _, err := client.call(ctx, "session/set_model", map[string]any{
@@ -737,13 +835,30 @@ func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner,
 		}
 	}()
 
-	_, promptErr := client.call(ctx, "session/prompt", map[string]any{
+	promptRaw, promptErr := client.call(ctx, "session/prompt", map[string]any{
 		"sessionId": currentConvID,
 		"prompt":    promptBlocks,
 	})
+	if len(promptRaw) > 0 {
+		if usage := extractTurnUsageFromRaw(promptRaw); usage != nil {
+			stateMu.Lock()
+			if latestUsage != nil && usage.TierName == "" {
+				usage.TierName = latestUsage.TierName
+			}
+			latestUsage = usage
+			stateMu.Unlock()
+			m.emitEvent(jobID, "usage_update", map[string]any{
+				"type":  "usage_update",
+				"usage": usage,
+			})
+		}
+	}
 	close(cancelWatchDone)
 	reqWG.Wait()
-	if caps.Close && currentConvID != "" && ctx.Err() == nil {
+	stateMu.Lock()
+	sawSwarmBeforeClose := sawSwarm
+	stateMu.Unlock()
+	if caps.Close && currentConvID != "" && ctx.Err() == nil && !sawSwarmBeforeClose {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_, _ = client.call(closeCtx, "session/close", map[string]any{"sessionId": currentConvID})
 		closeCancel()
@@ -762,6 +877,13 @@ func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner,
 	hasEmitted := emittedAny
 	toolsSnapshot := append([]string{}, executedTools...)
 	timelineSnapshot := append([]ToolTimelineEntry{}, toolTimeline...)
+	autoApprovedSnapshot := append([]AutoApprovedAction{}, autoApproved...)
+	var usageSnapshot *TurnUsageInfo
+	if latestUsage != nil {
+		cp := *latestUsage
+		usageSnapshot = &cp
+	}
+	hasSwarmSnapshot := sawSwarm
 	stateMu.Unlock()
 
 	if promptErr != nil {
@@ -794,7 +916,7 @@ func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner,
 
 	snippet := truncateStr(finalResp, 320)
 	newOutbox := m.collectAndRecordOutbox(ctx, currentConvID, jobID, snippet, beforeOutbox)
-	m.emitEvent(jobID, "done", map[string]any{
+	donePayload := map[string]any{
 		"type":            "done",
 		"conversation_id": nullableStr(currentConvID),
 		"status":          "SUCCESS",
@@ -802,7 +924,17 @@ func (m *Manager) runAGYACPJob(ctx context.Context, ir runner.InteractiveRunner,
 		"tool_timeline":   timelineSnapshot,
 		"response":        finalResp,
 		"outbox_files":    newOutbox,
-	})
+	}
+	if len(autoApprovedSnapshot) > 0 {
+		donePayload["auto_approved_actions"] = autoApprovedSnapshot
+	}
+	if usageSnapshot != nil {
+		donePayload["turn_usage"] = usageSnapshot
+	}
+	if hasSwarmSnapshot {
+		donePayload["has_swarm"] = true
+	}
+	m.emitEvent(jobID, "done", donePayload)
 	doneStatus := "completed"
 	_ = m.store.UpdateJob(jobID, strPtrOrNil(currentConvID), &doneStatus, nil)
 
@@ -817,8 +949,11 @@ func mapPermModeToACP(permMode string) string {
 		return "plan"
 	case "copilot":
 		return "accept-edits"
-	case "auto", "autonomous":
+	case "auto":
 		return "auto"
+	case "autonomous":
+		// Keep --dangerously-skip-permissions active without downgrading via session/set_mode.
+		return ""
 	default:
 		return ""
 	}
@@ -833,6 +968,10 @@ func validateACPSessionID(convID string) (string, error) {
 }
 
 func (m *Manager) openControlACPClient(ctx context.Context) (runner.InteractiveRunner, *exec.Cmd, *acpClient, io.WriteCloser, <-chan struct{}, acpCapabilities, error) {
+	return m.openControlACPClientWithNotify(ctx, nil)
+}
+
+func (m *Manager) openControlACPClientWithNotify(ctx context.Context, onUpdate func(json.RawMessage)) (runner.InteractiveRunner, *exec.Cmd, *acpClient, io.WriteCloser, <-chan struct{}, acpCapabilities, error) {
 	ir, ok := m.runner.(runner.InteractiveRunner)
 	if !ok {
 		return nil, nil, nil, nil, nil, acpCapabilities{}, fmt.Errorf("runner ativo não suporta protocolo ACP")
@@ -858,6 +997,10 @@ func (m *Manager) openControlACPClient(ctx context.Context) (runner.InteractiveR
 			}
 			var msg acpRPCMessage
 			if json.Unmarshal([]byte(line), &msg) != nil {
+				continue
+			}
+			if msg.Method == "session/update" && onUpdate != nil {
+				onUpdate(msg.Params)
 				continue
 			}
 			if len(msg.ID) > 0 && msg.Method == "" {
@@ -989,8 +1132,323 @@ func (m *Manager) ListAGYSessionsACP(ctx context.Context) ([]runner.Conversation
 	return out, nil
 }
 
+var nativeACPCommandSet = map[string]bool{
+	"swarm":    true,
+	"grill-me": true,
+	"plan":     true,
+	"goal":     true,
+	"boost":    true,
+	"teamwork": true,
+	"learn":    true,
+	"schedule": true,
+	"browser":  true,
+	"btw":      true,
+	"compact":  true,
+	"usage":    true,
+}
+
+func defaultNativeACPCommands() []ACPCommandItem {
+	return []ACPCommandItem{
+		{Name: "swarm", Description: "Orquestrar equipe paralela de agentes (Preview · consome mais cota)", Category: "native"},
+		{Name: "grill-me", Description: "Entrevista guiada para alinhar um plano antes de codar", Category: "native"},
+		{Name: "plan", Description: "Planejar cuidadosamente antes de executar uma tarefa", Category: "native"},
+		{Name: "goal", Description: "Executar continuamente até verificar o objetivo concluído", Category: "native"},
+		{Name: "boost", Description: "Raciocínio multi-agente para bugs e algoritmos complexos", Category: "native"},
+		{Name: "teamwork", Description: "Equipe autônoma de agentes para projetos grandes", Category: "native"},
+		{Name: "learn", Description: "Capturar regras ou skills reutilizáveis da sessão", Category: "native"},
+		{Name: "schedule", Description: "Agendar tarefa recorrente ou timer único", Category: "native"},
+		{Name: "browser", Description: "Delegar navegação e testes web ao subagente browser", Category: "native"},
+		{Name: "btw", Description: "Pergunta lateral rápida sem alterar o histórico", Category: "native"},
+		{Name: "compact", Description: "Compactar o histórico da conversa para liberar contexto", Category: "native"},
+		{Name: "usage", Description: "Consultar cota restante de modelos", Category: "native"},
+	}
+}
+
+func mergeACPCommands(discovered []ACPCommandItem) []ACPCommandItem {
+	byName := map[string]ACPCommandItem{}
+	order := []string{}
+	add := func(item ACPCommandItem) {
+		name := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(item.Name), "/"))
+		if name == "" {
+			return
+		}
+		cat := item.Category
+		if nativeACPCommandSet[name] {
+			cat = "native"
+		} else if cat == "" {
+			cat = "skill"
+		}
+		desc := strings.TrimSpace(item.Description)
+		if prev, exists := byName[name]; exists {
+			if desc == "" {
+				desc = prev.Description
+			}
+			byName[name] = ACPCommandItem{Name: name, Description: desc, Category: cat}
+			return
+		}
+		byName[name] = ACPCommandItem{Name: name, Description: desc, Category: cat}
+		order = append(order, name)
+	}
+	for _, d := range defaultNativeACPCommands() {
+		add(d)
+	}
+	for _, d := range discovered {
+		add(d)
+	}
+	out := make([]ACPCommandItem, 0, len(order))
+	for _, name := range order {
+		if byName[name].Category == "native" {
+			out = append(out, byName[name])
+		}
+	}
+	skillNames := []string{}
+	for _, name := range order {
+		if byName[name].Category != "native" {
+			skillNames = append(skillNames, name)
+		}
+	}
+	sort.Strings(skillNames)
+	for _, name := range skillNames {
+		out = append(out, byName[name])
+	}
+	return out
+}
+
+func parseAvailableCommandsUpdate(upd map[string]any) []ACPCommandItem {
+	rawList, ok := upd["availableCommands"].([]any)
+	if !ok || len(rawList) == 0 {
+		return nil
+	}
+	out := make([]ACPCommandItem, 0, len(rawList))
+	for _, entry := range rawList {
+		em, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := em["name"].(string)
+		desc, _ := em["description"].(string)
+		name = strings.TrimPrefix(strings.TrimSpace(name), "/")
+		if name == "" {
+			continue
+		}
+		cat := "skill"
+		if nativeACPCommandSet[strings.ToLower(name)] {
+			cat = "native"
+		}
+		out = append(out, ACPCommandItem{
+			Name:        name,
+			Description: strings.TrimSpace(desc),
+			Category:    cat,
+		})
+	}
+	return out
+}
+
+func (m *Manager) updateACPCommandsFromRaw(upd map[string]any) {
+	items := parseAvailableCommandsUpdate(upd)
+	if len(items) == 0 {
+		return
+	}
+	merged := mergeACPCommands(items)
+	m.mu.Lock()
+	m.acpCommands = merged
+	m.acpCmdsAt = time.Now().UTC()
+	m.mu.Unlock()
+}
+
+// InvalidateACPCommands clears the cached host slash command list (e.g. after switching hosts).
+func (m *Manager) InvalidateACPCommands() {
+	m.mu.Lock()
+	m.acpCommands = nil
+	m.acpCmdsAt = time.Time{}
+	m.mu.Unlock()
+}
+
+// ListAGYACPCommands returns cached native commands and host skills from ACP available_commands_update.
+func (m *Manager) ListAGYACPCommands(ctx context.Context, forceRefresh bool) ([]ACPCommandItem, time.Time) {
+	const cacheTTL = 5 * time.Minute
+	m.mu.Lock()
+	if !forceRefresh && len(m.acpCommands) > 0 && time.Since(m.acpCmdsAt) < cacheTTL {
+		cp := append([]ACPCommandItem{}, m.acpCommands...)
+		ts := m.acpCmdsAt
+		m.mu.Unlock()
+		return cp, ts
+	}
+	m.mu.Unlock()
+
+	cmdsCh := make(chan []ACPCommandItem, 1)
+	onUpdate := func(raw json.RawMessage) {
+		var env struct {
+			Update map[string]any `json:"update"`
+		}
+		if json.Unmarshal(raw, &env) != nil || env.Update == nil {
+			return
+		}
+		if kind, _ := env.Update["sessionUpdate"].(string); kind == "available_commands_update" {
+			if parsed := parseAvailableCommandsUpdate(env.Update); len(parsed) > 0 {
+				select {
+				case cmdsCh <- parsed:
+				default:
+				}
+			}
+		}
+	}
+
+	cctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+
+	ir, cmd, client, stdin, readDone, caps, err := m.openControlACPClientWithNotify(cctx, onUpdate)
+	if err != nil {
+		merged := mergeACPCommands(nil)
+		return merged, time.Now().UTC()
+	}
+	defer func() {
+		_ = stdin.Close()
+		<-readDone
+		_ = cmd.Wait()
+	}()
+
+	var sessRes acpSessionResult
+	sessRaw, err := client.call(cctx, "session/new", map[string]any{
+		"cwd":        ir.AGYWorkingDir(cctx),
+		"mcpServers": []any{},
+	})
+	if err == nil {
+		_ = json.Unmarshal(sessRaw, &sessRes)
+	}
+
+	var discovered []ACPCommandItem
+	if err == nil {
+		waitTimer := time.NewTimer(2 * time.Second)
+		select {
+		case discovered = <-cmdsCh:
+		case <-waitTimer.C:
+		case <-cctx.Done():
+		}
+		waitTimer.Stop()
+	}
+	if caps.Close && sessRes.SessionID != "" {
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, _ = client.call(closeCtx, "session/close", map[string]any{"sessionId": sessRes.SessionID})
+		closeCancel()
+	}
+
+	merged := mergeACPCommands(discovered)
+	now := time.Now().UTC()
+	m.mu.Lock()
+	m.acpCommands = merged
+	m.acpCmdsAt = now
+	m.mu.Unlock()
+	return append([]ACPCommandItem{}, merged...), now
+}
+
+func extractACPTierName(sessRaw json.RawMessage) string {
+	if len(sessRaw) == 0 {
+		return ""
+	}
+	var parsed struct {
+		Meta struct {
+			Antigravity struct {
+				Tier struct {
+					Name string `json:"name"`
+				} `json:"tier"`
+			} `json:"antigravity"`
+		} `json:"_meta"`
+	}
+	if json.Unmarshal(sessRaw, &parsed) != nil {
+		return ""
+	}
+	return strings.TrimSpace(parsed.Meta.Antigravity.Tier.Name)
+}
+
+func asIntValue(v any) int {
+	switch n := v.(type) {
+	case float64:
+		return int(n)
+	case int:
+		return n
+	case int64:
+		return int(n)
+	case json.Number:
+		i, _ := n.Int64()
+		return int(i)
+	default:
+		return 0
+	}
+}
+
+func asFloatValue(v any) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case int:
+		return float64(n)
+	case json.Number:
+		f, _ := n.Float64()
+		return f
+	default:
+		return 0
+	}
+}
+
+func extractTurnUsageFromMap(m map[string]any) *TurnUsageInfo {
+	if len(m) == 0 {
+		return nil
+	}
+	u := &TurnUsageInfo{
+		InputTokens:       asIntValue(firstAny(m, "inputTokens", "input_tokens", "promptTokens", "prompt_tokens")),
+		OutputTokens:      asIntValue(firstAny(m, "outputTokens", "output_tokens", "completionTokens", "completion_tokens")),
+		ContextUsedPct:    asFloatValue(firstAny(m, "contextUsedPercent", "context_used_pct", "usedPercentage", "used_percentage")),
+		ContextWindowSize: asIntValue(firstAny(m, "contextWindowSize", "context_window_size", "maxTokens", "max_tokens")),
+	}
+	if u.ContextUsedPct == 0 && u.ContextWindowSize > 0 && u.InputTokens > 0 {
+		u.ContextUsedPct = float64(u.InputTokens) * 100.0 / float64(u.ContextWindowSize)
+	}
+	if u.InputTokens == 0 && u.OutputTokens == 0 && u.ContextUsedPct == 0 && u.ContextWindowSize == 0 {
+		return nil
+	}
+	return u
+}
+
+func firstAny(m map[string]any, keys ...string) any {
+	for _, k := range keys {
+		if v, ok := m[k]; ok && v != nil {
+			return v
+		}
+	}
+	return nil
+}
+
+func extractTurnUsageFromRaw(raw json.RawMessage) *TurnUsageInfo {
+	var parsed map[string]any
+	if len(raw) == 0 || json.Unmarshal(raw, &parsed) != nil {
+		return nil
+	}
+	if meta, ok := parsed["_meta"].(map[string]any); ok {
+		if ag, ok := meta["antigravity"].(map[string]any); ok {
+			if tu, ok := ag["turnUsage"].(map[string]any); ok {
+				if u := extractTurnUsageFromMap(tu); u != nil {
+					return u
+				}
+			}
+		}
+	}
+	if usage, ok := parsed["usage"].(map[string]any); ok {
+		return extractTurnUsageFromMap(usage)
+	}
+	return nil
+}
+
+var swarmToolNames = map[string]bool{
+	"swarm":        true,
+	"post_message": true,
+	"read_board":   true,
+	"swarm_wait":   true,
+}
+
 func (m *Manager) handleACPUpdate(
 	jobID string,
+	convID string,
 	rawParams json.RawMessage,
 	mu *sync.Mutex,
 	respBuilder *strings.Builder,
@@ -999,6 +1457,8 @@ func (m *Manager) handleACPUpdate(
 	seenTools map[string]bool,
 	toolTimeline *[]ToolTimelineEntry,
 	toolStarts map[string]time.Time,
+	sawSwarm *bool,
+	latestUsage **TurnUsageInfo,
 ) {
 	var envelope struct {
 		Update map[string]any `json:"update"`
@@ -1010,6 +1470,33 @@ func (m *Manager) handleACPUpdate(
 	kind, _ := upd["sessionUpdate"].(string)
 
 	switch kind {
+	case "available_commands_update":
+		m.updateACPCommandsFromRaw(upd)
+
+	case "agent_thought_chunk":
+		// Keep internal thoughts out of the final rendered response buffer.
+		return
+
+	case "usage_update", "turn_usage":
+		u := extractTurnUsageFromMap(upd)
+		if u == nil {
+			if nested, ok := upd["usage"].(map[string]any); ok {
+				u = extractTurnUsageFromMap(nested)
+			}
+		}
+		if u != nil {
+			mu.Lock()
+			if *latestUsage != nil && u.TierName == "" {
+				u.TierName = (*latestUsage).TierName
+			}
+			*latestUsage = u
+			mu.Unlock()
+			m.emitEvent(jobID, "usage_update", map[string]any{
+				"type":  "usage_update",
+				"usage": u,
+			})
+		}
+
 	case "agent_message_chunk":
 		content, _ := upd["content"].(map[string]any)
 		text, _ := content["text"].(string)
@@ -1040,6 +1527,10 @@ func (m *Manager) handleACPUpdate(
 			*executedTools = append(*executedTools, toolName)
 		}
 		recordToolTimelineStep(toolTimeline, toolStarts, toolName, truncateStr(preview, 80), toolState)
+		isSwarmTool := swarmToolNames[strings.ToLower(strings.TrimSpace(toolName))]
+		if isSwarmTool && sawSwarm != nil {
+			*sawSwarm = true
+		}
 		mu.Unlock()
 
 		m.emitEvent(jobID, "tool", map[string]any{
@@ -1048,6 +1539,15 @@ func (m *Manager) handleACPUpdate(
 			"state":   toolState,
 			"preview": truncateStr(preview, 80),
 		})
+		if isSwarmTool {
+			m.emitEvent(jobID, "swarm_update", map[string]any{
+				"type":            "swarm_update",
+				"conversation_id": nullableStr(convID),
+				"tool":            toolName,
+				"state":           toolState,
+				"preview":         truncateStr(preview, 100),
+			})
+		}
 	}
 }
 
@@ -1078,7 +1578,189 @@ func extractACPToolPreview(upd map[string]any) string {
 	return ""
 }
 
-func (m *Manager) handleACPServerRequest(ctx context.Context, client *acpClient, jobID string, req acpRPCMessage) {
+var (
+	autonomousCodeTools = map[string]bool{
+		"edit_file":                 true,
+		"write_file":                true,
+		"create_file":               true,
+		"delete_file":               true,
+		"replace_file_content":      true,
+		"multi_replace_file_content": true,
+		"write_to_file":             true,
+		"apply_edits":               true,
+		"fast_apply_edits":          true,
+		"mcp_agy-fast_fast_apply_edits": true,
+		"patch_file":                true,
+		"str_replace_editor":        true,
+	}
+	autonomousBlockedShellTools = map[string]bool{
+		"run_command":     true,
+		"bash":            true,
+		"shell":           true,
+		"execute_command": true,
+		"terminal":        true,
+		"command":         true,
+		"curl":            true,
+		"wget":            true,
+		"fetch":           true,
+		"http":            true,
+	}
+	destructiveCommandRe = regexp.MustCompile(`(?i)(\bsudo\b|\bsu\s+|\bpkexec\b|\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r|\bdd\s+|\bmkfs\b|git\s+push\s+.*(--force|-f\b)|\buci\s+|\bsystemctl\s+)`)
+)
+
+func isPrivilegedOrDestructiveCommand(cmd string) bool {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return false
+	}
+	return destructiveCommandRe.MatchString(trimmed)
+}
+
+func isSensitiveOrProtectedPath(raw string) bool {
+	clean := strings.TrimSpace(strings.ReplaceAll(raw, `\`, "/"))
+	if clean == "" {
+		return true
+	}
+	low := strings.ToLower(strings.TrimRight(clean, "/"))
+	if low == "" || low == "/" || low == "~" || low == "c:" {
+		return true
+	}
+	base := filepath.Base(low)
+	if base == ".env" || strings.HasPrefix(base, ".env.") || strings.HasSuffix(base, ".env") {
+		if strings.HasSuffix(base, ".env.example") || strings.HasSuffix(base, ".env.sample") || strings.HasSuffix(base, ".env.template") {
+			return false
+		}
+		return true
+	}
+	sensitiveExts := []string{".pem", ".key", ".pfx", ".p12"}
+	for _, ext := range sensitiveExts {
+		if strings.HasSuffix(base, ext) {
+			return true
+		}
+	}
+	if base == "id_rsa" || base == "id_ed25519" || base == ".vault-token" || base == ".secrets.env" || base == "secrets.fish" || base == "credentials.json" || base == "oauth.json" || base == "oauth_token" {
+		return true
+	}
+	padded := "/" + strings.TrimPrefix(low, "/") + "/"
+	sensitiveSegments := []string{
+		"/.ssh/",
+		"/.gnupg/",
+		"/.aws/",
+		"/.config/gcloud/",
+		"/.azure/",
+		"/.docker/",
+		"/.kube/",
+		"/etc/sudoers",
+		"/etc/shadow",
+		"/etc/gshadow",
+		"/etc/fstab",
+		"/etc/systemd/",
+		"/.gemini/antigravity-cli/auth",
+	}
+	for _, seg := range sensitiveSegments {
+		if strings.Contains(padded, seg) {
+			return true
+		}
+	}
+	return false
+}
+
+func collectEditTargetPaths(toolCall map[string]any, diffs []ApprovalDiffHunk) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	add := func(p string) {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" || seen[trimmed] {
+			return
+		}
+		seen[trimmed] = true
+		out = append(out, trimmed)
+	}
+	for _, d := range diffs {
+		add(d.Path)
+	}
+	for _, field := range []string{"rawInput", "args"} {
+		inp, ok := toolCall[field].(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, k := range []string{"Path", "path", "TargetFile", "file", "FilePath"} {
+			if s, ok := inp[k].(string); ok {
+				add(s)
+			}
+		}
+		if edits, ok := inp["edits"].([]any); ok {
+			for _, eraw := range edits {
+				if em, ok := eraw.(map[string]any); ok {
+					for _, k := range []string{"path", "Path", "TargetFile", "file"} {
+						if s, ok := em[k].(string); ok {
+							add(s)
+						}
+					}
+				}
+			}
+		}
+		if edits, ok := inp["Edits"].([]any); ok {
+			for _, eraw := range edits {
+				if em, ok := eraw.(map[string]any); ok {
+					for _, k := range []string{"path", "Path", "TargetFile", "file"} {
+						if s, ok := em[k].(string); ok {
+							add(s)
+						}
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func classifyAutonomousCodeApproval(permMode, toolName string, toolCall map[string]any, diffs []ApprovalDiffHunk) (bool, []string, string) {
+	if permMode != "autonomous" {
+		return false, nil, ""
+	}
+	lowTool := strings.ToLower(strings.TrimSpace(toolName))
+	if autonomousBlockedShellTools[lowTool] || strings.HasPrefix(lowTool, "browser_") {
+		return false, nil, "shell/browser tool requires HITL"
+	}
+	if strings.HasPrefix(lowTool, "mcp_") && lowTool != "mcp_agy-fast_fast_apply_edits" {
+		return false, nil, "external MCP tool requires HITL"
+	}
+	cmdPreview := extractACPToolPreview(toolCall)
+	if isPrivilegedOrDestructiveCommand(cmdPreview) {
+		return false, nil, "privileged/destructive command requires HITL"
+	}
+	isCodeTool := autonomousCodeTools[lowTool] || len(diffs) > 0
+	if !isCodeTool {
+		return false, nil, "non-code tool requires HITL"
+	}
+	files := collectEditTargetPaths(toolCall, diffs)
+	if len(files) == 0 {
+		return false, nil, "missing target path (fail-closed)"
+	}
+	for _, f := range files {
+		if isSensitiveOrProtectedPath(f) {
+			return false, files, "sensitive/protected path requires HITL"
+		}
+	}
+	return true, files, "Edição de código auto-aprovada no modo Autônomo"
+}
+
+func selectAutoApproveOptionID(opts []PermissionOption) string {
+	for _, o := range opts {
+		if o.Scope == "once" {
+			return o.OptionID
+		}
+	}
+	for _, o := range opts {
+		if o.Scope == "session" {
+			return o.OptionID
+		}
+	}
+	return ""
+}
+
+func (m *Manager) handleACPServerRequest(ctx context.Context, client *acpClient, jobID, permMode string, getConvID func() string, req acpRPCMessage, onAutoApproved func(AutoApprovedAction)) {
 	reqID := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 
 	switch req.Method {
@@ -1105,11 +1787,14 @@ func (m *Manager) handleACPServerRequest(ctx context.Context, client *acpClient,
 
 		select {
 		case reply := <-ch:
-			if strings.EqualFold(strings.TrimSpace(reply.Action), "accept") && len(reply.Content) > 0 {
+			act := strings.ToLower(strings.TrimSpace(reply.Action))
+			if act == "accept" && len(reply.Content) > 0 {
 				client.replyResult(req.ID, map[string]any{
 					"action":  "accept",
 					"content": reply.Content,
 				})
+			} else if act == "cancel" {
+				client.replyResult(req.ID, map[string]any{"action": "cancel"})
 			} else {
 				client.replyResult(req.ID, map[string]any{"action": "decline"})
 			}
@@ -1146,6 +1831,49 @@ func (m *Manager) handleACPServerRequest(ctx context.Context, client *acpClient,
 				Kind:     o.Kind,
 				Scope:    classifyPermissionScope(o.Kind, o.OptionID),
 			})
+		}
+
+		if ok, files, reason := classifyAutonomousCodeApproval(permMode, toolName, params.ToolCall, diffs); ok {
+			if allowID := selectAutoApproveOptionID(opts); allowID != "" {
+				client.replyResult(req.ID, map[string]any{
+					"outcome": map[string]any{
+						"outcome":  "selected",
+						"optionId": allowID,
+					},
+				})
+				act := AutoApprovedAction{
+					Tool:      toolName,
+					Command:   cmdPreview,
+					Files:     files,
+					Diffs:     diffs,
+					Reason:    reason,
+					Timestamp: time.Now().UTC().Format(time.RFC3339),
+				}
+				if onAutoApproved != nil {
+					onAutoApproved(act)
+				}
+				convID := ""
+				if getConvID != nil {
+					convID = getConvID()
+				}
+				_ = m.store.RecordTelemetryEvent(db.TelemetryEvent{
+					Kind:          "autonomous_code_approved",
+					ConvID:        convID,
+					JobID:         jobID,
+					PromptPreview: fmt.Sprintf("%s: %s", toolName, strings.Join(files, ", ")),
+				})
+				m.emitEvent(jobID, "auto_approved", map[string]any{
+					"type":      "auto_approved",
+					"mode":      "autonomous",
+					"tool":      toolName,
+					"command":   cmdPreview,
+					"files":     files,
+					"diffs":     diffs,
+					"reason":    reason,
+					"timestamp": act.Timestamp,
+				})
+				return
+			}
 		}
 
 		ch := m.registerInteraction(jobID, reqID)
@@ -1292,7 +2020,11 @@ func parseElicitationQuestions(params map[string]any) []QuestionItem {
 			if oTitle == "" {
 				oTitle = cVal
 			}
-			options = append(options, QuestionOption{Const: cVal, Title: oTitle})
+			options = append(options, QuestionOption{
+				Const:       cVal,
+				Title:       oTitle,
+				Recommended: strings.Contains(strings.ToLower(oTitle), "(recommended)"),
+			})
 		}
 
 		otherKey := key + "_other"
@@ -1305,7 +2037,11 @@ func parseElicitationQuestions(params map[string]any) []QuestionItem {
 			Options:       options,
 			AllowOther:    hasOther,
 		}
-		if hasOther {
+		if len(options) == 0 && propType == "string" {
+			item.IsFreeText = true
+			item.AllowOther = true
+			item.OtherKey = key
+		} else if hasOther {
 			item.OtherKey = otherKey
 		}
 		out = append(out, item)

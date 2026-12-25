@@ -33,6 +33,13 @@ func (f *fakeInteractiveRunner) AGYWorkingDir(_ context.Context) string {
 	return "/tmp"
 }
 
+func (f *fakeInteractiveRunner) ListOutbox(ctx context.Context) ([]runner.OutboxFile, error) {
+	if f.Runner != nil {
+		return f.Runner.ListOutbox(ctx)
+	}
+	return nil, nil
+}
+
 func (f *fakeInteractiveRunner) StartInteractiveAGYProcess(ctx context.Context, args []string) (*exec.Cmd, io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
 	f.mu.Lock()
 	f.capturedArgs = append(f.capturedArgs, append([]string{}, args...))
@@ -800,5 +807,478 @@ func TestACPPermissionTimeoutFailClosed(t *testing.T) {
 	_, _ = store.UpdateSettings(map[string]any{"hitl_approval_timeout_sec": 0})
 	if got := mgr.resolveHITLTimeoutSec(); got != 0 {
 		t.Fatalf("expected disabled HITL timeout 0, got %d", got)
+	}
+}
+
+func TestClassifyAutonomousCodeApprovalAndGuards(t *testing.T) {
+	okEdit := map[string]any{
+		"name":     "edit_file",
+		"rawInput": map[string]any{"Path": "/home/ryanslx/code/app/main.go"},
+	}
+	if ok, files, _ := classifyAutonomousCodeApproval("copilot", "edit_file", okEdit, nil); ok || len(files) != 0 {
+		t.Fatalf("copilot mode must never auto-approve edits, got ok=%v files=%v", ok, files)
+	}
+	if ok, files, _ := classifyAutonomousCodeApproval("autonomous", "edit_file", okEdit, nil); !ok || len(files) != 1 {
+		t.Fatalf("autonomous edit_file on code must auto-approve, got ok=%v files=%v", ok, files)
+	}
+
+	envExample := map[string]any{"rawInput": map[string]any{"Path": "/repo/.env.example"}}
+	if ok, _, _ := classifyAutonomousCodeApproval("autonomous", "write_file", envExample, nil); !ok {
+		t.Fatal(".env.example should be auto-approvable in autonomous mode")
+	}
+
+	blockedPaths := []string{
+		"/repo/.env",
+		"/repo/.env.local",
+		"/home/ai/.ssh/config",
+		"/home/ai/.ssh/id_ed25519",
+		"/repo/certs/server.pem",
+		"/etc/sudoers",
+		"/etc/systemd/system/foo.service",
+		"/",
+		"",
+	}
+	for _, p := range blockedPaths {
+		tc := map[string]any{"rawInput": map[string]any{"Path": p}}
+		if ok, _, reason := classifyAutonomousCodeApproval("autonomous", "edit_file", tc, nil); ok {
+			t.Fatalf("expected fail-closed HITL for path %q, but auto-approved (reason=%q)", p, reason)
+		}
+	}
+
+	sudoTool := map[string]any{"rawInput": map[string]any{"CommandLine": "sudo systemctl restart nginx"}}
+	if ok, _, _ := classifyAutonomousCodeApproval("autonomous", "run_command", sudoTool, nil); ok {
+		t.Fatal("sudo run_command must require HITL even in autonomous mode")
+	}
+	rmTool := map[string]any{"rawInput": map[string]any{"CommandLine": "rm -rf /tmp/foo"}}
+	if ok, _, _ := classifyAutonomousCodeApproval("autonomous", "run_command", rmTool, nil); ok {
+		t.Fatal("rm -rf must require HITL even in autonomous mode")
+	}
+	forcePush := map[string]any{"rawInput": map[string]any{"CommandLine": "git push --force origin main"}}
+	if ok, _, _ := classifyAutonomousCodeApproval("autonomous", "bash", forcePush, nil); ok {
+		t.Fatal("git push --force must require HITL even in autonomous mode")
+	}
+	fastApply := map[string]any{
+		"rawInput": map[string]any{
+			"edits": []any{map[string]any{"path": "/repo/src/index.ts"}},
+		},
+	}
+	if ok, files, _ := classifyAutonomousCodeApproval("autonomous", "mcp_agy-fast_fast_apply_edits", fastApply, nil); !ok || len(files) != 1 {
+		t.Fatalf("expected mcp_agy-fast_fast_apply_edits on code to auto-approve, got ok=%v files=%v", ok, files)
+	}
+	otherMCP := map[string]any{"rawInput": map[string]any{"path": "/repo/src/index.ts"}}
+	if ok, _, _ := classifyAutonomousCodeApproval("autonomous", "mcp_external_deploy", otherMCP, nil); ok {
+		t.Fatal("external MCP tools must remain fail-closed HITL")
+	}
+	if !isPrivilegedOrDestructiveCommand("git push -f origin main") {
+		t.Fatal("expected git push -f to be flagged destructive")
+	}
+}
+
+func TestParseElicitationFreeTextAndRecommended(t *testing.T) {
+	params := map[string]any{
+		"requestedSchema": map[string]any{
+			"properties": map[string]any{
+				"q1": map[string]any{
+					"type":  "string",
+					"title": "Stack?",
+					"oneOf": []any{
+						map[string]any{"const": "go", "title": "(Recommended) Go"},
+						map[string]any{"const": "py", "title": "Python"},
+					},
+				},
+				"q2": map[string]any{
+					"type":  "string",
+					"title": "Descreva o objetivo:",
+				},
+			},
+		},
+	}
+	qs := parseElicitationQuestions(params)
+	if len(qs) != 2 {
+		t.Fatalf("expected 2 questions, got %d", len(qs))
+	}
+	if !qs[0].Options[0].Recommended || qs[0].Options[1].Recommended {
+		t.Fatalf("unexpected Recommended flags: %+v", qs[0].Options)
+	}
+	if !qs[1].IsFreeText || !qs[1].AllowOther || qs[1].OtherKey != "q2" {
+		t.Fatalf("expected free-text question for q2, got %+v", qs[1])
+	}
+}
+
+func TestACPAudioPromptBlocks(t *testing.T) {
+	tmp := t.TempDir()
+	inbox := filepath.Join(tmp, "inbox")
+	if err := os.MkdirAll(inbox, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	audioPath := filepath.Join(inbox, "note.ogg")
+	if err := os.WriteFile(audioPath, []byte("OggS-fake-audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	blocks, inline := buildACPPromptBlocks("Transcreva isso", []string{audioPath}, tmp, inbox, acpCapabilities{AudioPrompt: true})
+	if !inline[audioPath] || len(blocks) != 2 || blocks[1]["type"] != "audio" {
+		t.Fatalf("expected inline audio block, got blocks=%+v inline=%+v", blocks, inline)
+	}
+	blocksNoCap, inlineNoCap := buildACPPromptBlocks("Transcreva isso", []string{audioPath}, tmp, inbox, acpCapabilities{AudioPrompt: false})
+	if inlineNoCap[audioPath] || len(blocksNoCap) != 1 {
+		t.Fatalf("expected no inline audio block without capability, got blocks=%+v", blocksNoCap)
+	}
+}
+
+func TestACPv16FeaturesHelperProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_ACP_HELPER") != "1" {
+		return
+	}
+	scenario := os.Getenv("ACP_V16_SCENARIO")
+	scanner := bufio.NewScanner(os.Stdin)
+	writeLine := func(v any) {
+		b, _ := json.Marshal(v)
+		_, _ = fmt.Fprintln(os.Stdout, string(b))
+	}
+	nextLine := func() (map[string]any, bool) {
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			var m map[string]any
+			if json.Unmarshal([]byte(line), &m) == nil {
+				return m, true
+			}
+		}
+		return nil, false
+	}
+	for {
+		msg, ok := nextLine()
+		if !ok {
+			os.Exit(0)
+		}
+		method, _ := msg["method"].(string)
+		id := msg["id"]
+		switch method {
+		case "initialize":
+			writeLine(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      id,
+				"result": map[string]any{
+					"protocolVersion": 1,
+					"agentCapabilities": map[string]any{
+						"promptCapabilities": map[string]any{"audio": true, "image": true},
+						"sessionCapabilities": map[string]any{
+							"close": map[string]any{},
+						},
+						"_meta": map[string]any{
+							"antigravity": map[string]any{"tier": true, "turnUsage": true, "autoReview": true},
+						},
+					},
+				},
+			})
+		case "session/new":
+			writeLine(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      id,
+				"result": map[string]any{
+					"sessionId": "conv-v16-1",
+					"_meta": map[string]any{
+						"antigravity": map[string]any{
+							"tier": map[string]any{"name": "Google AI Pro"},
+						},
+					},
+				},
+			})
+			writeLine(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params": map[string]any{
+					"sessionId": "conv-v16-1",
+					"update": map[string]any{
+						"sessionUpdate": "available_commands_update",
+						"availableCommands": []map[string]any{
+							{"name": "swarm", "description": "Parallel swarm"},
+							{"name": "grill-me", "description": "Interview"},
+							{"name": "custom-skill", "description": "My custom skill"},
+						},
+					},
+				},
+			})
+		case "session/set_mode":
+			if scenario == "autonomous_edit" {
+				writeLine(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -1, "message": "should not call set_mode in autonomous"}})
+				os.Exit(2)
+			}
+			writeLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
+		case "session/set_model", "session/close":
+			writeLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
+		case "session/prompt":
+			switch scenario {
+			case "autonomous_edit":
+				writeLine(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      "perm-code-1",
+					"method":  "session/request_permission",
+					"params": map[string]any{
+						"toolCall": map[string]any{
+							"name": "edit_file",
+							"rawInput": map[string]any{
+								"Path":        "/repo/main.go",
+								"Target":      "v := 1",
+								"Replacement": "v := 2",
+							},
+						},
+						"options": []map[string]any{
+							{"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+							{"optionId": "reject_once", "name": "Reject", "kind": "reject_once"},
+						},
+					},
+				})
+				permResp, ok := nextLine()
+				if !ok {
+					os.Exit(3)
+				}
+				resMap, _ := permResp["result"].(map[string]any)
+				outcome, _ := resMap["outcome"].(map[string]any)
+				if outcome["optionId"] != "allow_once" {
+					os.Exit(4)
+				}
+				writeLine(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"update": map[string]any{
+							"sessionUpdate": "agent_thought_chunk",
+							"content":       map[string]any{"text": "SECRET_THOUGHT"},
+						},
+					},
+				})
+				writeLine(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"update": map[string]any{
+							"sessionUpdate": "tool_call",
+							"name":          "swarm",
+							"status":        "in_progress",
+							"title":         "Start swarm",
+						},
+					},
+				})
+				writeLine(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content":       map[string]any{"text": "Done editing."},
+						},
+					},
+				})
+				writeLine(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      id,
+					"result": map[string]any{
+						"_meta": map[string]any{
+							"antigravity": map[string]any{
+								"turnUsage": map[string]any{
+									"inputTokens":        1200,
+									"outputTokens":       300,
+									"contextUsedPercent": 42.5,
+									"contextWindowSize":  100000,
+								},
+							},
+						},
+					},
+				})
+			case "autonomous_sensitive":
+				writeLine(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      "perm-env-1",
+					"method":  "session/request_permission",
+					"params": map[string]any{
+						"toolCall": map[string]any{
+							"name":     "edit_file",
+							"rawInput": map[string]any{"Path": "/repo/.env"},
+						},
+						"options": []map[string]any{
+							{"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+							{"optionId": "reject_once", "name": "Reject", "kind": "reject_once"},
+						},
+					},
+				})
+				_, _ = nextLine()
+				writeLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
+			case "grill_cancel":
+				writeLine(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      "elic-cancel",
+					"method":  "elicitation/create",
+					"params": map[string]any{
+						"message": "Grill round 1",
+						"requestedSchema": map[string]any{
+							"properties": map[string]any{
+								"q1": map[string]any{"type": "string", "title": "Goal?"},
+							},
+						},
+					},
+				})
+				resp, ok := nextLine()
+				if !ok {
+					os.Exit(5)
+				}
+				rm, _ := resp["result"].(map[string]any)
+				if rm["action"] != "cancel" {
+					writeLine(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -1, "message": fmt.Sprintf("expected cancel, got %v", rm["action"])}})
+					os.Exit(6)
+				}
+				writeLine(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
+			}
+		}
+	}
+}
+
+func TestACPAutonomousAutoApproveSwarmAndGrillCancel(t *testing.T) {
+	runScenario := func(scenario, permMode string, onEvent func(jobID string, ev db.JobEvent)) ([]db.JobEvent, *Manager, *db.GatewayDB) {
+		t.Helper()
+		tmpDir := t.TempDir()
+		store, err := db.Open(filepath.Join(tmpDir, "test.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		cfg := config.GatewaySettings{Mode: "standalone", HitlApprovalTimeoutSec: 5, Dirs: config.AppDirs{DataDir: tmpDir}}
+		fake := &fakeInteractiveRunner{
+			testName: "TestACPv16FeaturesHelperProcess",
+			extraEnv: []string{"ACP_V16_SCENARIO=" + scenario},
+		}
+		mgr := NewManager(cfg, store, fake)
+		model := "gemini-4-neon-high"
+		pm := permMode
+		started, err := mgr.StartJob(context.Background(), CreateRequest{
+			Prompt:         "test prompt",
+			Model:          &model,
+			PermissionMode: &pm,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		jobID := started["job_id"].(string)
+		deadline := time.Now().Add(8 * time.Second)
+		lastSeq := 0
+		var collected []db.JobEvent
+		for time.Now().Before(deadline) {
+			evs, _ := store.GetJobEventsAfter(jobID, lastSeq)
+			for _, ev := range evs {
+				lastSeq = ev.Seq
+				collected = append(collected, ev)
+				if onEvent != nil {
+					onEvent(jobID, ev)
+				}
+				if ev.EventType == "done" || ev.EventType == "error" {
+					return collected, mgr, store
+				}
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("scenario %s timed out waiting for done (events=%d)", scenario, len(collected))
+		return collected, mgr, store
+	}
+
+	// 1. Autonomous code edit: auto-approved, no approval_needed, thought filtered, swarm_update + turn_usage + commands cached
+	evs, mgr, _ := runScenario("autonomous_edit", "autonomous", nil)
+	var sawAutoApproved, sawApprovalNeeded, sawSwarm, sawUsage, sawDone bool
+	for _, ev := range evs {
+		switch ev.EventType {
+		case "auto_approved":
+			sawAutoApproved = true
+		case "approval_needed":
+			sawApprovalNeeded = true
+		case "swarm_update":
+			sawSwarm = true
+		case "usage_update":
+			sawUsage = true
+		case "delta":
+			if strings.Contains(fmt.Sprint(ev.Payload["text"]), "SECRET_THOUGHT") {
+				t.Fatal("agent_thought_chunk leaked into delta")
+			}
+		case "done":
+			sawDone = true
+			if ev.Payload["auto_approved_actions"] == nil {
+				t.Fatalf("done event missing auto_approved_actions: %+v", ev.Payload)
+			}
+		}
+	}
+	if !sawAutoApproved || sawApprovalNeeded || !sawSwarm || !sawUsage || !sawDone {
+		t.Fatalf("unexpected autonomous_edit events: auto=%v hitl=%v swarm=%v usage=%v done=%v", sawAutoApproved, sawApprovalNeeded, sawSwarm, sawUsage, sawDone)
+	}
+	cmds, _ := mgr.ListAGYACPCommands(context.Background(), false)
+	foundSkill := false
+	for _, c := range cmds {
+		if c.Name == "custom-skill" && c.Category == "skill" {
+			foundSkill = true
+		}
+	}
+	if !foundSkill {
+		t.Fatalf("expected cached custom-skill in ListAGYACPCommands, got %+v", cmds)
+	}
+
+	// 2. Autonomous edit on .env: MUST remain fail-closed HITL (approval_needed)
+	var hitlTriggered bool
+	evs2, _, _ := runScenario("autonomous_sensitive", "autonomous", func(jobID string, ev db.JobEvent) {
+		if ev.EventType == "approval_needed" {
+			hitlTriggered = true
+			reqID, _ := ev.Payload["request_id"].(string)
+			_ = mgr.RespondToJob(jobID, RespondRequest{RequestID: reqID, OptionID: "reject_once"})
+		}
+	})
+	if !hitlTriggered {
+		t.Fatalf("expected approval_needed fail-closed for .env in autonomous mode; events=%+v", evs2)
+	}
+
+	// 3. Grill-me cancel round-trip
+	var mgr3 *Manager
+	var cancelSent bool
+	_ = mgr3
+	tmpDir := t.TempDir()
+	store3, err := db.Open(filepath.Join(tmpDir, "test3.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store3.Close()
+	mgr3 = NewManager(config.GatewaySettings{Mode: "standalone", HitlApprovalTimeoutSec: 5, Dirs: config.AppDirs{DataDir: tmpDir}}, store3, &fakeInteractiveRunner{
+		testName: "TestACPv16FeaturesHelperProcess",
+		extraEnv: []string{"ACP_V16_SCENARIO=grill_cancel"},
+	})
+	model := "gemini-4-neon-high"
+	pm := "copilot"
+	started3, err := mgr3.StartJob(context.Background(), CreateRequest{Prompt: "/grill-me test", Model: &model, PermissionMode: &pm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobID3 := started3["job_id"].(string)
+	deadline3 := time.Now().Add(8 * time.Second)
+	lastSeq3 := 0
+	done3 := false
+	for time.Now().Before(deadline3) && !done3 {
+		evs3, _ := store3.GetJobEventsAfter(jobID3, lastSeq3)
+		for _, ev := range evs3 {
+			lastSeq3 = ev.Seq
+			if ev.EventType == "question_needed" {
+				reqID, _ := ev.Payload["request_id"].(string)
+				if err := mgr3.RespondToJob(jobID3, RespondRequest{RequestID: reqID, Action: "cancel"}); err != nil {
+					t.Fatalf("RespondToJob cancel failed: %v", err)
+				}
+				cancelSent = true
+			}
+			if ev.EventType == "done" {
+				done3 = true
+				break
+			}
+			if ev.EventType == "error" {
+				t.Fatalf("grill_cancel returned error: %+v", ev.Payload)
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !cancelSent || !done3 {
+		t.Fatalf("expected grill_cancel success: cancelSent=%v done=%v", cancelSent, done3)
 	}
 }

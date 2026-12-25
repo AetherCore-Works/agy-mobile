@@ -312,7 +312,7 @@
     {
       value: "autonomous",
       label: "Autônomo",
-      desc: "Execução total sem bloqueios",
+      desc: "Auto-aprova código sem HITL (aviso + diff pós-ação); mantém HITL p/ sudo, segredos e ações destrutivas",
       icon: "zap",
     },
     {

@@ -138,6 +138,68 @@ type UsageReport struct {
 	Error       string       `json:"error,omitempty"`
 }
 
+// SwarmThread represents one grouped workstream inside a native AGY swarm plan.
+type SwarmThread struct {
+	ID    string   `json:"id"`
+	Title string   `json:"title"`
+	Goal  string   `json:"goal"`
+	Tasks []string `json:"tasks"`
+}
+
+// SwarmPlanGoal describes the top-level goal of a native AGY swarm.
+type SwarmPlanGoal struct {
+	Title string `json:"title"`
+	Line  string `json:"line"`
+}
+
+// SwarmPlan mirrors .system_generated/swarm/plan.json.
+type SwarmPlan struct {
+	Goal    SwarmPlanGoal     `json:"goal"`
+	Tasks   map[string]string `json:"tasks"`
+	Threads []SwarmThread     `json:"threads"`
+}
+
+// SwarmMember represents one coordinator or worker from .system_generated/swarm/members.json.
+type SwarmMember struct {
+	Name           string `json:"name"`
+	ConversationID string `json:"conversation_id"`
+	Role           string `json:"role"`
+	Phase          string `json:"phase"`
+	DesiredState   string `json:"desired_state"`
+	Model          string `json:"model"`
+	WorkspaceMode  string `json:"workspace_mode"`
+	LastReadSeq    int    `json:"last_read_seq"`
+	Killed         bool   `json:"killed"`
+}
+
+// SwarmBoardPost represents one line from .system_generated/swarm/board.jsonl.
+type SwarmBoardPost struct {
+	Seq       int      `json:"seq"`
+	Agent     string   `json:"agent"`
+	Text      string   `json:"text"`
+	Time      string   `json:"time,omitempty"`
+	Kind      string   `json:"kind,omitempty"`
+	RequestID string   `json:"request_id,omitempty"`
+	Mentions  []string `json:"mentions,omitempty"`
+	IsDone    bool     `json:"is_done,omitempty"`
+}
+
+// SwarmState consolidates native AGY swarm metadata, roster, plan, and board posts.
+type SwarmState struct {
+	HasSwarm       bool             `json:"has_swarm"`
+	ConversationID string           `json:"conversation_id"`
+	SwarmID        string           `json:"swarm_id,omitempty"`
+	Backend        string           `json:"backend,omitempty"`
+	Title          string           `json:"title,omitempty"`
+	CreatedAt      string           `json:"created_at,omitempty"`
+	Plan           *SwarmPlan       `json:"plan,omitempty"`
+	Members        []SwarmMember    `json:"members"`
+	Posts          []SwarmBoardPost `json:"posts"`
+	TotalPosts     int              `json:"total_posts"`
+	LatestSeq      int              `json:"latest_seq"`
+	ActiveCount    int              `json:"active_count"`
+}
+
 // Runner abstracts local (standalone) vs SSH (gateway) execution.
 type Runner interface {
 	CheckOnline(ctx context.Context, timeout time.Duration) bool
@@ -151,6 +213,7 @@ type Runner interface {
 	ListOllamaModels(ctx context.Context) []ModelInfo
 	ListAGYConversations(ctx context.Context, limit int) ([]ConversationSummary, error)
 	GetAGYConversation(ctx context.Context, convID string) (*ConversationDetail, error)
+	GetSwarmState(ctx context.Context, convID string, afterSeq int) (*SwarmState, error)
 	DeleteAGYConversation(ctx context.Context, convID string) (bool, error)
 	GetAGYUsage(ctx context.Context) (*UsageReport, error)
 	CompactAGYConversation(ctx context.Context, convID string) (string, error)
