@@ -1,9 +1,16 @@
 services:
   agy-gateway:
     build: .
+    image: agy-gateway-agy-gateway:latest
     container_name: agy-gateway
     restart: unless-stopped
     network_mode: host
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:${PORT:-8088}/api/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     security_opt:
       - no-new-privileges:true
     cap_drop:

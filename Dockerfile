@@ -26,4 +26,7 @@ COPY --from=builder /out/agy-gateway /usr/local/bin/agy-gateway
 
 EXPOSE 8088
 
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD curl -sf "http://127.0.0.1:${PORT:-8088}/api/health" >/dev/null || exit 1
+
 CMD ["/usr/local/bin/agy-gateway"]

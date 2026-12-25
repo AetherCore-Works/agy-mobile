@@ -1,0 +1,20 @@
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    openssh-client \
+    iputils-ping \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY agy-gateway-linux-arm64 /usr/local/bin/agy-gateway
+RUN chmod +x /usr/local/bin/agy-gateway
+
+EXPOSE 8088
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD curl -sf "http://127.0.0.1:${PORT:-8088}/api/health" >/dev/null || exit 1
+
+CMD ["/usr/local/bin/agy-gateway"]
